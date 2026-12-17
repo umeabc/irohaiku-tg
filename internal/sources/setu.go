@@ -13,10 +13,10 @@ import (
 	"unicode/utf8"
 )
 
-const (
-	SetuAPIURL     = "https://api.lolicon.app/setu/v2"
-	SetuCaptionMax = 1024
-)
+const SetuCaptionMax = 1024
+
+// SetuAPIURL is the Lolicon API endpoint (variable so tests can use a stub).
+var SetuAPIURL = "https://api.lolicon.app/setu/v2"
 
 // SetuItem is one item of the Lolicon API data array.
 type SetuItem struct {
@@ -92,7 +92,11 @@ func FetchSetuPost(ctx context.Context, r18, aiType int, tags []string) (*SetuIt
 	if err != nil {
 		return nil, err
 	}
-	headers := map[string]string{"User-Agent": BotUA, "Accept": "application/json"}
+	headers := map[string]string{
+		"User-Agent":   BotUA,
+		"Accept":       "application/json",
+		"Content-Type": "application/json",
+	}
 
 	for attempt := 0; attempt < 4; attempt++ {
 		resp, err := Do(ctx, http.MethodPost, SetuAPIURL, headers, body, 30*time.Second)

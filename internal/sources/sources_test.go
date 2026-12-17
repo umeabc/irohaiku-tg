@@ -1,6 +1,10 @@
 package sources
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -61,6 +65,42 @@ func TestBuildSetuCaptionTruncates(t *testing.T) {
 	}
 	if !strings.Contains(cap, "PID: <a href=\"https://www.pixiv.net/artworks/1\">1</a>") {
 		t.Errorf("missing PID link: %q", cap[:80])
+	}
+}
+
+func TestFetchSetuPostSendsJSONBody(t *testing.T) {
+	var (
+		contentType string
+		gotBody     map[string]any
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		contentType = r.Header.Get("Content-Type")
+		gotBody = nil
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"error":"","data":[{"pid":42,"uid":7,"r18":true,"aiType":1,"tags":["x"],"urls":{}}]}`))
+	}))
+	defer srv.Close()
+
+	old := SetuAPIURL
+	SetuAPIURL = srv.URL
+	defer func() { SetuAPIURL = old }()
+
+	item, err := FetchSetuPost(context.Background(), 1, 1, nil)
+	if err != nil {
+		t.Fatalf("FetchSetuPost error: %v", err)
+	}
+	if contentType != "application/json" {
+		t.Errorf("Content-Type = %q; want application/json", contentType)
+	}
+	if r18, _ := gotBody["r18"].(float64); r18 != 1 {
+		t.Errorf("request r18 = %v; want 1", gotBody["r18"])
+	}
+	if gotBody["excludeAI"] != true {
+		t.Errorf("request excludeAI = %v; want true", gotBody["excludeAI"])
+	}
+	if item.PID != 42 || !item.R18 {
+		t.Errorf("unexpected item: %+v", item)
 	}
 }
 
