@@ -22,6 +22,7 @@ func setuHandler(cfg *config.Config) core.Handler {
 		}
 		name, data, err := sources.DownloadSetuImage(ctx, post)
 		if err != nil {
+			slog.Error("Setu: 图片下载失败", "pid", post.PID, "r18", post.R18, "aiType", post.AIType, "urls", post.URLs, "err", err)
 			return core.TextResult("获取失败：" + err.Error()), nil
 		}
 		caption := sources.BuildSetuCaption(post)
