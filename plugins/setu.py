@@ -25,6 +25,7 @@ import asyncio
 import html
 import json
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from nonebot import on_command
@@ -139,11 +140,24 @@ async def fetch_post(r18: int, ai_type: int, tags: list[str]) -> dict[str, Any]:
     raise RuntimeError("没有找到符合条件的作品，请稍后再试或换一批标签")
 
 
+def _mirror_candidates(url: str) -> list[str]:
+    """优先使用 i.pixiv.nl 镜像（i.pixiv.re 冷缓存时很慢），失败回退原地址。
+
+    i.pixiv.cat 实测返回 HTTP 500，不使用。
+    """
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host.endswith(("pixiv.re", "pixiv.nl", "pixiv.cat")):
+        alt = parsed._replace(netloc="i.pixiv.nl").geturl()
+        return [alt] if alt == url else [alt, url]
+    return [url]
+
+
 async def download_image(post: dict[str, Any]) -> tuple[str, bytes]:
     """下载到内存，不落盘。优先 regular，其次 small / original。"""
     urls = post.get("urls") or {}
     headers = {"User-Agent": USER_AGENT, "Referer": "https://www.pixiv.net/"}
-    timeout = httpx.Timeout(90.0, connect=15.0)
+    timeout = httpx.Timeout(45.0, connect=15.0)
     last_error = "没有可用的图片地址"
     async with httpx.AsyncClient(
         timeout=timeout, headers=headers, follow_redirects=True
@@ -152,22 +166,23 @@ async def download_image(post: dict[str, Any]) -> tuple[str, bytes]:
             url = urls.get(size)
             if not url:
                 continue
-            try:
-                resp = await client.get(url)
-            except httpx.HTTPError as e:
-                last_error = f"图片下载失败：{type(e).__name__}"
-                continue
-            if resp.status_code != 200:
-                last_error = f"图片下载失败（HTTP {resp.status_code}）"
-                continue
-            data = resp.content
-            if len(data) < 128:
-                last_error = "图片下载失败（内容为空）"
-                continue
-            ext = url.split("?", 1)[0].rsplit(".", 1)[-1].lower()
-            if ext not in IMAGE_EXTS:
-                ext = "jpg"
-            return f"setu_{post.get('pid')}.{ext}", data
+            for candidate in _mirror_candidates(url):
+                try:
+                    resp = await client.get(candidate)
+                except httpx.HTTPError as e:
+                    last_error = f"图片下载失败：{type(e).__name__}"
+                    continue
+                if resp.status_code != 200:
+                    last_error = f"图片下载失败（HTTP {resp.status_code}）"
+                    continue
+                data = resp.content
+                if len(data) < 128:
+                    last_error = "图片下载失败（内容为空）"
+                    continue
+                ext = candidate.split("?", 1)[0].rsplit(".", 1)[-1].lower()
+                if ext not in IMAGE_EXTS:
+                    ext = "jpg"
+                return f"setu_{post.get('pid')}.{ext}", data
     raise RuntimeError(last_error)
 
 

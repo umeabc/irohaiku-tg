@@ -1,0 +1,214 @@
+// Package sources contains the HTTP scrapers / API clients ported from the
+// Python plugins.
+package sources
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+)
+
+// User agents
+const (
+	BotUA = "irohaiku-telegram-bot/1.0 (Telegram bot; https://t.me/irohaiku_bot)"
+	BrowserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+		"(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+const maxBodyBytes = 32 << 20
+
+var httpClient = &http.Client{}
+
+// HTTPResp is a fully read HTTP response.
+type HTTPResp struct {
+	Status int
+	Header http.Header
+	Body   []byte
+}
+
+// Do performs a single HTTP request with a context timeout.
+func Do(ctx context.Context, method, rawurl string, headers map[string]string, body []byte, timeout time.Duration) (*HTTPResp, error) {
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	var rdr io.Reader
+	if body != nil {
+		rdr = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(cctx, method, rawurl, rdr)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		if cctx.Err() != nil {
+			return nil, fmt.Errorf("请求超时")
+		}
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	return &HTTPResp{Status: resp.StatusCode, Header: resp.Header, Body: data}, nil
+}
+
+// Get performs a GET with up to 3 attempts, succeeding only on HTTP 200.
+func Get(ctx context.Context, rawurl string, headers map[string]string, timeout time.Duration) (*HTTPResp, error) {
+	var last error
+	for attempt := 0; attempt < 3; attempt++ {
+		resp, err := Do(ctx, http.MethodGet, rawurl, headers, nil, timeout)
+		if err == nil && resp.Status == 200 {
+			return resp, nil
+		}
+		if err == nil {
+			last = fmt.Errorf("HTTP %d", resp.Status)
+		} else {
+			last = err
+		}
+		if attempt < 2 {
+			Sleep(ctx, 500*time.Millisecond)
+		}
+	}
+	return nil, fmt.Errorf("请求失败：%v", last)
+}
+
+// Sleep waits for d or until ctx is done.
+func Sleep(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
+// Multibody builds a multipart/form-data body.
+func Multibody(fields map[string]string, fileField, filename string, data []byte, mime string) ([]byte, string, error) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		if err := w.WriteField(k, v); err != nil {
+			return nil, "", err
+		}
+	}
+	if fileField != "" {
+		h := make(map[string][]string)
+		h["Content-Disposition"] = []string{
+			fmt.Sprintf(`form-data; name="%s"; filename="%s"`, fileField, filename),
+		}
+		if mime != "" {
+			h["Content-Type"] = []string{mime}
+		}
+		part, err := w.CreatePart(h)
+		if err != nil {
+			return nil, "", err
+		}
+		if _, err := part.Write(data); err != nil {
+			return nil, "", err
+		}
+	}
+	if err := w.Close(); err != nil {
+		return nil, "", err
+	}
+	return buf.Bytes(), w.FormDataContentType(), nil
+}
+
+// PostMultipart sends a multipart form request once.
+func PostMultipart(ctx context.Context, rawurl string, headers map[string]string, fields map[string]string, fileField, filename string, data []byte, mime string, timeout time.Duration) (*HTTPResp, error) {
+	body, contentType, err := Multibody(fields, fileField, filename, data, mime)
+	if err != nil {
+		return nil, err
+	}
+	hdr := map[string]string{}
+	for k, v := range headers {
+		hdr[k] = v
+	}
+	hdr["Content-Type"] = contentType
+	return Do(ctx, http.MethodPost, rawurl, hdr, body, timeout)
+}
+
+// JSONPost posts a JSON body.
+func JSONPost(ctx context.Context, rawurl string, headers map[string]string, body []byte, timeout time.Duration) (*HTTPResp, error) {
+	hdr := map[string]string{"Content-Type": "application/json"}
+	for k, v := range headers {
+		hdr[k] = v
+	}
+	resp, err := Do(ctx, http.MethodPost, rawurl, hdr, body, timeout)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Status != 200 {
+		return resp, fmt.Errorf("HTTP %d", resp.Status)
+	}
+	return resp, nil
+}
+
+// WithParams adds query params to a URL.
+func WithParams(rawurl string, params map[string]string) string {
+	u, err := url.Parse(rawurl)
+	if err != nil {
+		return rawurl
+	}
+	q := u.Query()
+	for k, v := range params {
+		q.Set(k, v)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// ImageExt returns the lowercase extension of a URL / file name (without query).
+func ImageExt(raw string) string {
+	p := raw
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		p = p[:i]
+	}
+	p = strings.ToLower(p)
+	if i := strings.LastIndex(p, "."); i >= 0 {
+		return p[i+1:]
+	}
+	return ""
+}
+
+// IsImageExt reports whether ext is a supported image extension.
+func IsImageExt(ext string) bool {
+	switch ext {
+	case "jpg", "jpeg", "png", "webp", "gif":
+		return true
+	}
+	return false
+}
+
+// Host returns the hostname of a URL.
+func Host(rawurl string) string {
+	u, err := url.Parse(rawurl)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}
+
+// Path returns the URL path.
+func Path(rawurl string) string {
+	u, err := url.Parse(rawurl)
+	if err != nil {
+		return ""
+	}
+	return u.Path
+}
+
+func sortStrings(s []string) {
+	sort.Strings(s)
+}

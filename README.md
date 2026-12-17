@@ -1,6 +1,7 @@
 # irohaiku-tg
 
-irohaiku_bot 的 NoneBot2 + Telegram 插件集（部署目录 `/opt/nonebot2`）。
+irohaiku_bot：Telegram 图片 / 查询机器人，使用 **Go + telebot v4** 重写。
+（旧版 Python / NoneBot2 代码保留在 `plugins/`、`bot.py`、`nonebot2.service`，作为回退。）
 
 ## 命令一览
 
@@ -17,10 +18,18 @@ irohaiku_bot 的 NoneBot2 + Telegram 插件集（部署目录 `/opt/nonebot2`）
 
 隐藏命令：`/help`、`/ping`、`/echo`、`/saoji`，不在 Telegram 菜单中展示。
 
-## 快速开始
+## 构建
 
-1. 复制到 `/opt/nonebot2`，安装 `nonebot2[fastapi,httpx]`、`nonebot-adapter-telegram`、`Pillow`。
-2. `cp .env.example .env`，填入 Telegram Bot Token 及需要的 API Key。
-3. `systemctl enable --now nonebot2`。
+需要 Go 1.22+：
 
-配置说明、各插件实现细节、AstrBot 桥接见 [brief.md](brief.md)。
+```bash
+go build -trimpath -ldflags "-s -w" -o irohaiku-bot ./cmd/irohaiku-bot
+```
+
+## 运行
+
+1. 部署目录 `/opt/irohaiku-tg/`：放入 `irohaiku-bot`、`.env`（从 `.env.example` 复制并填写）和 `data/`（可沿用旧的 `danbooru_seen.json`）。
+2. 使用 `irohaiku-tg.service` 作为 systemd unit（内存上限 128M / 192M）。
+3. `systemctl enable --now irohaiku-tg`。
+
+架构、配置、各命令与 AstrBot 桥接的详细说明见 [brief.md](brief.md)。

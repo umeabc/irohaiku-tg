@@ -1,5 +1,9 @@
 # NoneBot2 Telegram Bot（/opt/nonebot2）
 
+> **Go 版（当前部署）**：`cmd/irohaiku-bot` 使用 Go + telebot v4 重写，部署目录 `/opt/irohaiku-tg`，systemd unit `irohaiku-tg.service`，`.env` 变量与下文完全一致。构建：`go build -trimpath -ldflags "-s -w" -o irohaiku-bot ./cmd/irohaiku-bot`。
+> 下文保留原 Python / NoneBot2 版的说明；命令、文案、菜单、spoiler、AstrBot 桥接协议与配置项二者保持一致。区别仅在于实现与内存：Go 版空闲约 8~16MB（cgroup 约 8MB），Python 版约 73~91MB。
+> Go 版结构：`cmd/irohaiku-bot`（入口）、`internal/core`（命令模型）、`internal/commands`（各命令）、`internal/sources`（各站点抓取/API）、`internal/telegram`（telebot 前端）、`internal/bridge`（AstrBot 桥接 HTTP）、`internal/config`（`.env` 解析）。
+
 - Python 3.13 虚拟环境：`/opt/nonebot2/.venv`
 - 依赖：`nonebot2[httpx]`（2.5.0）、`nonebot-adapter-telegram`（0.1.0b21）
 - 运行方式：FastAPI + httpx 混合驱动（`DRIVER=~fastapi+~httpx`）+ Telegram 长轮询（long polling）。
@@ -43,6 +47,7 @@ DANBOORU_API_KEY=你的APIKey
   - `/setu <标签...>`：按标签筛选（最多 3 个条件，AND；单个条件内可用 `|` 表示 OR），如 `/setu ブルーアーカイブ`
   - `/setu r18=1` / `/setu aiType=2`：也可显式覆盖默认值（r18 取 0/1/2 或 false/true；aiType 取 0/1/2，0 未知、1 非 AI、2 AI），例如 `/setu r18=1 aiType=2 <标签...>`
   - 实现说明：Lolicon API 请求参数没有 `aiType` 过滤项（`aiType` 只是响应字段），插件默认发送 `excludeAI=true` 并在本地严格筛选 `aiType==1`，未命中自动重试；优先取 `regular` 规格图（原图可能超过 Telegram 限制），发送失败降级为文档发送；图片只在内存中，不落盘
+  - 图片下载优先把 Lolicon 返回的 `i.pixiv.re` 地址换成 `i.pximg.net` 直连（带 `Referer: https://www.pixiv.net/`，实测 0.1~0.5 秒），失败再回退 `i.pixiv.nl` / `i.pixiv.re` / `i.pixiv.cat` 镜像（`i.pixiv.cat` 实测常返回 HTTP 500）；镜像冷缓存时常需 20 秒以上
   - 说明：`/setu` 未做跨请求去重（与 `/danbooru` 不同）；如需避免重复可后续加记录
   - R18 图片会加 Telegram spoiler 遮罩
 
@@ -193,3 +198,14 @@ SAUCENAO_API_KEY=<你的 SauceNAO API Key>
 - `.env.example`：配置模板；复制为 `.env` 并填入 token / API Key 后使用
 
 > 请勿把真实的 `.env`、`conn.json`、Bot Token、SauceNAO / JKAPI Key 提交到仓库。
+
+## Go 版说明（golang 分支）
+
+- 入口：`cmd/irohaiku-bot`；部署：`/opt/irohaiku-tg/irohaiku-bot` + `.env` + `data/`（`danbooru_seen.json` 与旧版相同路径）。
+- systemd unit：`irohaiku-tg.service`（`GOMEMLIMIT=128MiB`、`MemoryHigh=128M`、`MemoryMax=192M`）。
+- `internal/commands` 返回结构化 `Result`（文本 / 图片），Telegram 前端与桥接前端共用同一套命令逻辑：
+  - Telegram 用 `gopkg.in/telebot.v4`：`/saoji` 始终 `HasSpoiler`，`/setu` R18 与 `/danbooru` rating `q`/`e` 加 spoiler；photo 发送失败降级为 document；命令菜单只注册 `/start /danbooru /setu /cos /jk /ip /imgsearch`。
+  - `/imgsearch` 的三种触发方式（图片说明、回复图片、120 秒内发图）由 `internal/telegram` + `internal/commands/imgsearch.go` 处理。
+- AstrBot 桥接协议不变（`POST /astrbot_bridge/invoke`、`GET /astrbot_bridge/health`，端口 8080，Bearer Token / 命令白名单 / 错误码 / base64 图片与旧插件一致）；桥接调用 `/ip` 时用 `golang.org/x/image` + NotoSansCJK 渲染 PNG（字体缺失时降级文本）。
+- `/danbooru` 仍用 `curl` 子进程绕过 Cloudflare；`/setu` 优先直连 `i.pximg.net`（Referer `https://www.pixiv.net/`），失败回退 `i.pixiv.nl` / `i.pixiv.re` / `i.pixiv.cat` 镜像。
+- 测试：`go test ./...`（解析器、桥接格式、命令解析、权重等单测）。

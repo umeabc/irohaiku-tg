@@ -17,3 +17,7 @@ data/
 # 编辑器
 .idea/
 .vscode/
+
+# Go build outputs
+/irohaiku-bot
+/devcheck

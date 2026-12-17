@@ -1,0 +1,20 @@
+[Unit]
+Description=irohaiku Telegram Bot (Go)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/irohaiku-tg
+ExecStart=/opt/irohaiku-tg/irohaiku-bot
+Restart=always
+RestartSec=3
+Environment=GOMEMLIMIT=128MiB
+MemoryHigh=128M
+MemoryMax=192M
+LimitNOFILE=4096
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
