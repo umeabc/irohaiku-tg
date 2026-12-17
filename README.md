@@ -1,196 +1,26 @@
-# NoneBot2 Telegram Bot（/opt/nonebot2）
+# irohaiku-tg
 
-- Python 3.13 虚拟环境：`/opt/nonebot2/.venv`
-- 依赖：`nonebot2[httpx]`（2.5.0）、`nonebot-adapter-telegram`（0.1.0b21）
-- 运行方式：FastAPI + httpx 混合驱动（`DRIVER=~fastapi+~httpx`）+ Telegram 长轮询（long polling）。
-  - Telegram 侧仍为长轮询；FastAPI 仅监听 `127.0.0.1:8080`，供 AstrBot 桥接插件调用
-  - 对外经 nginx 暴露 `https://<你的域名>:8443/astrbot_bridge/`（Cloudflare 代理，仅此路径）
-- 机器人：[@irohaiku_bot](https://t.me/irohaiku_bot)
-- systemd 服务名：`nonebot2`
+irohaiku_bot 的 NoneBot2 + Telegram 插件集（部署目录 `/opt/nonebot2`）。
 
-## 内置命令
+## 命令一览
 
-- `/start`：使用说明
-- `/danbooru`、`/setu`、`/cos`：见下文（Telegram 命令菜单展示 `/start`、`/danbooru`、`/setu`、`/cos`、`/jk`、`/ip`、`/imgsearch`）
-- 隐藏命令（不在命令菜单和帮助中展示，直接输入仍可用）：`/help`、`/ping`（查看服务器运行状态，IP 已脱敏）、`/echo <文本>`、`/saoji`
-- `/danbooru`：从 Danbooru 随机获取一张图片并发送
-  - 默认标签：`1girl rating:safe`
-  - `/danbooru <数量>`：一次发送多张（分开发，每张单独一条消息），如 `/danbooru 3`；单次 1~10 张，张与张之间间隔 1 秒
-  - `/danbooru <数量> <标签...>`：多张 + 自定义标签，如 `/danbooru 3 cat_ears`
-  - `/danbooru <标签...>`：自定义标签（空格分隔），未写 `rating:` 时自动追加 `rating:safe`；例如 `/danbooru cat_ears blue_sky`、`/danbooru 1girl rating:explicit`
-  - 消息内容：图片地址（帖子页）、画师标签、原图地址（Source）、原图直链
-  - Source 若为 Pixiv 原图直链（`i.pximg.net` / `i.pixiv.re` 的 `.../<pid>_pN.jpg/png`）或旧版 `member_illust.php?illust_id=<pid>`，会自动转为 `https://www.pixiv.net/artworks/<pid>`；其它站点链接保持原样
-  - 去重：已获取的帖子 ID 记录在 `data/danbooru_seen.json`（最多保留最近 20000 条），“随机”抽到已记录的会自动重抽
-  - 不留缓存：图片通过 curl 下载到内存后直接上传 Telegram 后丢弃，不写入磁盘
-  - 视频/动图类帖子会自动跳过，重新抽取静态图片
-  - rating 为 Questionable（q）或 Explicit（e）的图片会自动加 Telegram spoiler 遮罩
+| 命令 | 说明 |
+| --- | --- |
+| `/start` | 使用说明 |
+| `/danbooru` | Danbooru 随机图 |
+| `/setu` | Pixiv（Lolicon）随机图 |
+| `/cos` | cosplay 随机图 |
+| `/jk` | JK 随机图 |
+| `/ip` | IP 地址信息查询 |
+| `/imgsearch` | 以图搜图 |
+| `/saoji` | 隐藏命令：PixiBB / Girl Atlas / Danryoku 随机图（spoiler） |
 
-## danbooru 插件的实现说明
+隐藏命令：`/help`、`/ping`、`/echo`、`/saoji`，不在 Telegram 菜单中展示。
 
-Danbooru 位于 Cloudflare 之后，会拦截“Chrome UA + 非浏览器 TLS 指纹”的请求（httpx / requests 直接收到 403 “Just a moment”），但会放行使用自报 UA 的 `curl`。因此插件通过 `curl` 子进程访问 `https://danbooru.donmai.us/posts/random.json?tags=...`，图片同理从 `cdn.donmai.us` 下载。不要在 `USER_AGENT` 里伪装浏览器 UA。
+## 快速开始
 
-可选地在 `.env` 配置 Danbooru 账号（匿名目前可用，登录后可提高速率限制）：
+1. 复制到 `/opt/nonebot2`，安装 `nonebot2[fastapi,httpx]`、`nonebot-adapter-telegram`、`Pillow`。
+2. `cp .env.example .env`，填入 Telegram Bot Token 及需要的 API Key。
+3. `systemctl enable --now nonebot2`。
 
-```dotenv
-DANBOORU_LOGIN=你的用户名
-DANBOORU_API_KEY=你的APIKey
-```
-
-- `/setu`：从 [Lolicon API v2](https://api.lolicon.app/setu/v2) 随机获取一张 Pixiv 图片并发送（一条消息）
-  - 默认：`r18=0`（非 R18）、`aiType=1`（非 AI 作品）
-  - `/setu r18 [标签...]`：加上 `r18` 参数即获取 R18 作品（等价于 `r18=1`）
-  - 消息内容：图片 + PID（跳转 `https://www.pixiv.net/artworks/<PID>`）+ 作者 UID（跳转 `https://www.pixiv.net/users/<UID>`）+ `#tag` 列表（空格分隔）
-  - `/setu <标签...>`：按标签筛选（最多 3 个条件，AND；单个条件内可用 `|` 表示 OR），如 `/setu ブルーアーカイブ`
-  - `/setu r18=1` / `/setu aiType=2`：也可显式覆盖默认值（r18 取 0/1/2 或 false/true；aiType 取 0/1/2，0 未知、1 非 AI、2 AI），例如 `/setu r18=1 aiType=2 <标签...>`
-  - 实现说明：Lolicon API 请求参数没有 `aiType` 过滤项（`aiType` 只是响应字段），插件默认发送 `excludeAI=true` 并在本地严格筛选 `aiType==1`，未命中自动重试；优先取 `regular` 规格图（原图可能超过 Telegram 限制），发送失败降级为文档发送；图片只在内存中，不落盘
-  - 说明：`/setu` 未做跨请求去重（与 `/danbooru` 不同）；如需避免重复可后续加记录
-  - R18 图片会加 Telegram spoiler 遮罩
-
-- `/cos`：随机获取一张 cosplay 图片并发送（只发图片，无文字），**三来源加权随机**：
-  - **JKAPI 半次元 cosplay（50%）**：[bcy_cos](https://jkapi.com/doc/bcy_cos.html)，返回 JSON 的 `content` 图片地址；优先请求 `https://d-hk-01.aaapi.top/api/bcy_cos`（该域名当前对该接口返回 404），失败回退主域名 `https://jkapi.com/api/bcy_cos`；参数名为 `apiKey`
-  - **pandadiu.com（25%）**：抓取 COS 聚合分类（30 = 正片 31 + 场照 75）列表页随机页 → 随机帖子 → 帖子正文 `.con` 内随机图片；按站点建议限制抓取间隔≥1 秒；使用浏览器 UA + 3 次重试（跨境线路偶发超时）
-  - **cosz.com（25%）**：通过 WordPress REST API（`/wp-json/wp/v2/posts?categories=3`，Cosplay 分类）取随机页 → 随机帖子 → 正文 `.rendered` 内的图片（过滤 `/thumb/`）；浏览器 UA + 3 次重试，抓取间隔≥1 秒
-  - 按权重选出首选来源；失败时依次用剩余来源兜底，全部失败才报错
-  - 图片在内存中下载并上传，不落盘；发送失败时自动降级为文档发送
-
-- `/jk`：随机抓取一张 JK 图片发送（只发图片），**双来源每次各 50% 概率**：
-  - **cosz.com/jk**：WP REST API `/wp-json/wp/v2/posts?categories=4`（JK 分类 id=4）
-  - **jk.rs**：WP REST API `/wp-json/wp/v2/posts?categories_exclude=2`（全站，排除 Anime 分类 id=2）
-  - 两次请求用相同 `per_page=20`，读取 `X-WP-TotalPages` 随机页 → 随机帖子 → 正文随机图（过滤缩略图/主题资源）
-  - 首选来源失败时自动用另一来源兜底；浏览器 UA + 3 次重试 + 抓取间隔 ≥ 1 秒；图片仅内存处理，不落盘
-
-- `/saoji`（隐藏命令，不在菜单和帮助中展示）：随机发送一张图片（图片始终带 Telegram spoiler 遮罩），**三来源每次按权重随机**：
-  - **PixiBB**（25%）：抓取 `hub.pixibb.com/albums/` 列表取最大页码 → 随机页 → 随机作品页 → 正文 `entry-content` 内随机图片；通过作品页 `article` 的 `category-*` / `tag-*` class 排除二次元/AI 分类（`ai-lookbook`、`almost-real`、`anime`、`toon-girls`）和 AI 标签（`ai`、`aigirl`、`ai-generated` 等）；nude 作品不单独过滤
-  - **Girl Atlas**（25%）：抓取 `www.girl-atlas.com/daily-updates` 的相册列表 → 随机相册 → 页内随机一张大图（`!lrg`）
-  - **Danryoku**（50%）：抓取 `danryoku.com` 的 `cosplay` / `japan` / `china` / `korea` / `taiwan` 分类 → 随机分类 → 随机页 → 随机文章 → 正文 `id="post-content"` 内随机图片（`data-lazy-src`）
-  - 首选来源失败时按顺序用其它来源兜底；浏览器 UA + 3 次重试 + 抓取间隔 ≥ 1 秒；图片仅内存处理，不落盘
-
-- `/ip <ipaddr>`：调用 [ip-api.com](http://ip-api.com) 查询 IP 信息（一条文本消息）
-  - 输出：IP、国家/地区、省/州、城市、邮编、时区、ISP、组织、ASN、反向 DNS、经纬度，以及代理/移动网络/数据中心标记
-  - 先用 Python `ipaddress` 校验 IPv4/IPv6；非法输入返回用法提示；私有/保留地址会提示无法查询
-  - 免费接口仅支持 HTTP（HTTPS 会 403）；内置约 1.4 秒最小请求间隔与 10 分钟内存缓存（上限 128 条）
-
-- `/imgsearch`（别名 `/搜图`）：多平台以图搜图（参考 koishi-plugin-image-search）
-  - 三种触发方式：图片说明写 `/imgsearch` 并直接发图；回复一张图片发送 `/imgsearch`；先发 `/imgsearch` 再在 120 秒内发图
-  - 并行查询 4 个平台，每个平台取相似度最高的一条结果：
-    - **SauceNAO**：官方 API（JSON，`output_type=2`、`db=999`、`numres=10`，API Key 已内置），遍历全部结果取最高相似度，**< 60% 不显示**
-    - **IQDB**：iqdb.org 上传搜索并解析 HTML，取最高相似度，**< 60% 不显示**
-    - **ascii2d**：ascii2d.net 上传搜索（色合检索 + 特征检索），无相似度数值，显示最相似一条（当前该站对 VPS 有 Cloudflare 拦截，会在结果末尾注明失败）
-    - **AnimeTrace**：api.animetrace.com 新 API（模型列表动态获取），无相似度数值，`not_confident=True` 的低置信结果不显示
-  - 所有平台都无结果/低于阈值时回复“没有找到相似度 ≥60% 的结果”；失败平台会附在末尾说明
-  - 图片通过 `bot.get_file` 下载到内存（不落盘），上限 10 MB；SauceNAO 免费 key 全局节流 7.5 秒
-
-## AstrBot 桥接（nonebot_plugin_astrbot_bridge）
-
-让 AstrBot（QQ 官方机器人）把 `/danbooru`、`/ip`、`/jk`、`/cos` 转发到本 NoneBot 执行并把结果发回 QQ 会话。
-
-- 本机安装：`/opt/nonebot2/plugins/nonebot_plugin_astrbot_bridge/`（来自用户提供的 `nonebot_plugin_astrbot_bridge-v0.2.0.zip`）
-- 接口：`POST /astrbot_bridge/invoke`（Bearer Token 鉴权）、`GET /astrbot_bridge/health`
-- 公开地址：`https://<你的域名>:8443/astrbot_bridge/invoke`（nginx 8443 → 127.0.0.1:8080；Cloudflare 代理端口 8443）
-- `.env` 相关配置：
-
-```dotenv
-DRIVER=~fastapi+~httpx
-HOST=127.0.0.1
-PORT=8080
-ASTRBOT_BRIDGE_TOKEN=<与 AstrBot 侧 config 的 token 一致>
-ASTRBOT_BRIDGE_USER_ID=<你的 Telegram 用户 ID>
-ASTRBOT_BRIDGE_CHAT_TYPE=private
-ASTRBOT_BRIDGE_ALLOWED_COMMANDS=["danbooru", "ip", "jk", "cos"]
-ASTRBOT_BRIDGE_TIMEOUT_SECONDS=60
-ASTRBOT_BRIDGE_MAX_IMAGE_BYTES=10485760
-ASTRBOT_BRIDGE_MAX_IMAGES=10
-```
-
-- 合成事件只用于 `/danbooru`、`/ip`、`/jk`、`/cos`，不会真的向 Telegram 发消息（发送 API 被拦截并回传）
-- `/ip` 在桥接上下文（检测到 `astrbot_bridge.capture.current_capture` 活跃）时由 Pillow + NotoSansCJK 渲染成 PNG 图片回传；Telegram 直接发 `/ip` 仍为文本
-- `/danbooru` 回传图片 + 说明文字（AstrBot 默认分开发送；如需合并可配置 AstrBot 侧 `merge_image_commands`）
-- `/jk`、`/cos` 只回传一张图片，无需额外处理
-- 需要 Pillow 与中文字体：`.venv` 内 `Pillow==13.0.0`，系统已装 `fonts-noto-cjk`
-- AstrBot 侧部署与配置见工作区 `astrbot-bridge/README.md`
-
-## 常用操作
-
-```bash
-systemctl status nonebot2          # 查看状态
-journalctl -u nonebot2 -f          # 实时日志
-systemctl restart nonebot2         # 修改配置/插件后重启
-systemctl stop nonebot2            # 停止
-systemctl disable --now nonebot2   # 停止并取消开机自启
-```
-
-## 目录结构
-
-```
-/opt/nonebot2/
-├── .env                 # 配置（token 在这里，权限 600）
-├── bot.py               # 入口：初始化、注册 Telegram 适配器、加载 plugins/
-├── plugins/
-│   ├── basic.py         # 示例命令：/start /help /ping /echo
-│   ├── danbooru.py      # Danbooru 随机图插件
-│   ├── setu.py          # Lolicon 随机图插件
-│   ├── cos.py           # 三来源 cosplay 随机图插件
-│   ├── jk.py            # JK 随机图插件（cosz + jk.rs）
-│   ├── saoji.py         # PixiBB / Girl Atlas / Danryoku 随机图插件（隐藏命令 /saoji）
-│   ├── ipinfo.py        # /ip IP 信息查询插件
-│   ├── imgsearch.py     # /imgsearch 多平台以图搜图插件
-│   └── nonebot_plugin_astrbot_bridge/   # AstrBot 桥接（远端执行+回传）
-├── data/
-│   └── danbooru_seen.json   # 已获取图片的帖子 ID（去重记录，非图片缓存）
-└── .venv/               # 虚拟环境
-```
-
-## 添加插件
-
-把插件文件放进 `/opt/nonebot2/plugins/`（每个 `.py` 一个插件，或带 `__init__.py` 的目录），然后：
-
-```bash
-systemctl restart nonebot2
-journalctl -u nonebot2 -n 50
-```
-
-新插件若依赖第三方库：
-
-```bash
-/opt/nonebot2/.venv/bin/pip install <包名>
-systemctl restart nonebot2
-```
-
-## 配置说明（.env）
-
-```dotenv
-ENVIRONMENT=prod
-DRIVER=~fastapi+~httpx
-HOST=127.0.0.1
-PORT=8080
-LOG_LEVEL=INFO
-SUPERUSERS=[]
-COMMAND_START=["/"]
-TELEGRAM_BOTS=[{"token":"<BOT_TOKEN>","api_server":"https://api.telegram.org/","is_webhook":false}]
-```
-
-- `TELEGRAM_BOTS` 是 JSON 数组，每项一个机器人；`is_webhook=false` 即长轮询
-- 若需走代理：在 `.env` 加 `TELEGRAM_PROXY=http://127.0.0.1:7890`
-- 已改为 FastAPI + httpx 混合驱动以承载 AstrBot 桥接路由；Telegram 适配器仍用 httpx 客户端，长轮询不受影响
-- `/cos` 的 JKAPI 来源需要 `JKAPI_KEY`；`/imgsearch` 的 SauceNAO 需要 `SAUCENAO_API_KEY`
-
-```dotenv
-JKAPI_KEY=<你的 JKAPI Key>
-SAUCENAO_API_KEY=<你的 SauceNAO API Key>
-```
-
-- 这两个 Key 也可以挂在进程环境变量里（插件用 `get_plugin_config` 读取）；不配置时对应来源会返回“未配置”错误，其它功能不受影响
-
-## 资源
-
-- 服务内存上限：`MemoryHigh=200M` / `MemoryMax=300M`（unit 文件内）
-- 主机已新增 512M swapfile（`/swapfile`，写入 `/etc/fstab`）
-
-## 仓库结构
-
-- `bot.py`、`nonebot2.service`：入口与 systemd unit（对应服务器 `/opt/nonebot2/`）
-- `plugins/`：各命令插件与 AstrBot 桥接插件
-- `tests/`：开发期自测脚本（部分脚本依赖远端 `/tmp` 环境，可按需修改后使用）
-- `.env.example`：配置模板；复制为 `.env` 并填入 token / API Key 后使用
-
-> 请勿把真实的 `.env`、`conn.json`、Bot Token、SauceNAO / JKAPI Key 提交到仓库。
+配置说明、各插件实现细节、AstrBot 桥接见 [brief.md](brief.md)。
