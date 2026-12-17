@@ -1,0 +1,2 @@
+nonebot2[fastapi]>=2.5.0,<3.0.0
+nonebot-adapter-telegram>=0.1.0b20,<0.2.0

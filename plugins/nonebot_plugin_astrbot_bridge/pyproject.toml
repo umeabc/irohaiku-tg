@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nonebot-plugin-astrbot-bridge"
+version = "0.2.0"
+description = "Accept commands forwarded from AstrBot, execute them in NoneBot2/Telegram, and return the captured replies"
+requires-python = ">=3.10"
+dependencies = [
+    "nonebot2[fastapi]>=2.5.0,<3.0.0",
+    "nonebot-adapter-telegram>=0.1.0b20,<0.2.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["nonebot_plugin_astrbot_bridge*"]

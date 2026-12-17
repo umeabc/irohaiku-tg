@@ -1,0 +1,21 @@
+[Unit]
+Description=NoneBot2 Telegram Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/nonebot2
+ExecStart=/opt/nonebot2/.venv/bin/python bot.py
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONIOENCODING=utf-8
+# 小内存主机保护：超出上限时仅重启本服务，不影响其他进程
+MemoryHigh=200M
+MemoryMax=300M
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

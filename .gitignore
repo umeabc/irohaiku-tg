@@ -1,0 +1,19 @@
+# 本地配置与凭据
+.env
+conn.json
+*.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 运行期数据
+data/
+*.log
+
+# 编辑器
+.idea/
+.vscode/

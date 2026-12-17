@@ -1,0 +1,256 @@
+"""随机 JK 图片插件（双来源各 50%）
+
+用法：
+  /jk    随机发送一张 JK 图片
+
+来源（每次随机 50% / 50%）：
+  1. cosz.com/jk（JK 分类，WP category id = 4）
+  2. jk.rs（WordPress 全站，排除 Anime 分类 id=2）
+
+  通过 WP REST API 读取总页数 -> 随机页 -> 随机帖子 -> 正文随机图片。
+  首选来源失败时自动用另一个来源兜底。图片只在内存中处理，不落盘。
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+import re
+import time
+from urllib.parse import urlparse
+
+import httpx
+from nonebot import on_command
+from nonebot.adapters.telegram import Bot
+from nonebot.adapters.telegram.event import MessageEvent
+from nonebot.adapters.telegram.exception import ActionFailed
+from nonebot.log import logger
+
+# ---- cosz.com ----
+COSZ_BASE = "https://cosz.com"
+COSZ_JK_CAT = 4  # JK 分类 id
+# ---- jk.rs ----
+JKRS_BASE = "https://www.jk.rs"
+JKRS_EXCLUDE_CAT = 2  # Anime 分类 id，排除
+
+PER_PAGE = 20
+ATTEMPTS = 3
+MIN_INTERVAL = 1.0
+USER_AGENT = "irohaiku-telegram-bot/1.0 (Telegram bot; https://t.me/irohaiku_bot)"
+BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+COSZ_HEADERS = {
+    "User-Agent": BROWSER_UA,
+    "Referer": COSZ_BASE + "/",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+JKRS_HEADERS = {
+    "User-Agent": BROWSER_UA,
+    "Referer": JKRS_BASE + "/",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif"}
+PAGE_TIMEOUT = httpx.Timeout(25.0, connect=5.0)
+IMAGE_TIMEOUT = httpx.Timeout(60.0, connect=8.0)
+
+_lock = asyncio.Lock()
+_last = 0.0
+
+
+def source_order() -> list[str]:
+    """50% / 50% 决定来源顺序，第一个为首选，另一个为兜底。"""
+    return ["cosz", "jkrs"] if random.random() < 0.5 else ["jkrs", "cosz"]
+
+
+async def _get(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    headers: dict[str, str],
+    timeout: httpx.Timeout,
+    params: dict[str, str] | None = None,
+) -> httpx.Response:
+    last: Exception | None = None
+    for attempt in range(ATTEMPTS):
+        try:
+            resp = await client.get(url, headers=headers, params=params, timeout=timeout)
+            if resp.status_code == 200:
+                return resp
+            last = RuntimeError(f"HTTP {resp.status_code}")
+        except httpx.HTTPError as e:
+            last = e
+        if attempt + 1 < ATTEMPTS:
+            await asyncio.sleep(0.5)
+    raise RuntimeError(f"请求失败：{last}")
+
+
+def parse_images(post: dict) -> list[str]:
+    content = str((post.get("content") or {}).get("rendered") or "")
+    imgs: list[str] = []
+    for src in re.findall(r'<img[^>]+src="([^"]+)"', content):
+        src = src.replace("&amp;", "&")
+        if src.startswith("//"):
+            src = "https:" + src
+        if not src.startswith(("http://", "https://")):
+            continue
+        path = urlparse(src).path.lower()
+        ext = path.rsplit(".", 1)[-1] if "." in path else ""
+        if ext not in IMAGE_EXTS:
+            continue
+        if "/thumb/" in src or "/themes/" in src or "/plugins/" in src:
+            continue
+        if src not in imgs:
+            imgs.append(src)
+    return imgs
+
+
+async def _fetch_wp_random(client: httpx.AsyncClient, base: str, headers: dict[str, str], params: dict[str, str]) -> str:
+    """通用 WP REST 抓取：随机页 -> 随机帖子 -> 正文随机图。"""
+    fields = "id,link,title,content"
+    base_params = {**params, "per_page": str(PER_PAGE), "page": "1", "_fields": fields}
+    first = await _get(
+        client,
+        f"{base}/wp-json/wp/v2/posts",
+        headers=headers,
+        timeout=PAGE_TIMEOUT,
+        params=base_params,
+    )
+    try:
+        total_pages = max(int(first.headers.get("x-wp-totalpages") or 1), 1)
+    except ValueError:
+        total_pages = 1
+    page = random.randint(1, total_pages)
+    if page == 1:
+        resp = first
+    else:
+        resp = await _get(
+            client,
+            f"{base}/wp-json/wp/v2/posts",
+            headers=headers,
+            timeout=PAGE_TIMEOUT,
+            params={**base_params, "page": str(page)},
+        )
+    try:
+        posts = resp.json()
+    except json.JSONDecodeError as e:
+        raise RuntimeError("WP REST 返回非 JSON") from e
+    if not isinstance(posts, list) or not posts:
+        raise RuntimeError("分类列表为空")
+    posts = [p for p in posts if isinstance(p, dict) and parse_images(p)]
+    if not posts:
+        raise RuntimeError("帖子没有解析到正文图片")
+    return random.choice(parse_images(random.choice(posts)))
+
+
+async def _fetch_cosz(client: httpx.AsyncClient) -> str:
+    return await _fetch_wp_random(
+        client, COSZ_BASE, COSZ_HEADERS, {"categories": str(COSZ_JK_CAT)}
+    )
+
+
+async def _fetch_jkrs(client: httpx.AsyncClient) -> str:
+    return await _fetch_wp_random(
+        client,
+        JKRS_BASE,
+        JKRS_HEADERS,
+        {"categories_exclude": str(JKRS_EXCLUDE_CAT)},
+    )
+
+
+async def _throttled(fn, client: httpx.AsyncClient) -> str:
+    global _last
+    async with _lock:
+        wait = _last + MIN_INTERVAL - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _last = time.monotonic()
+        return await fn(client)
+
+
+async def fetch_cosz_url(client: httpx.AsyncClient) -> str:
+    return await _throttled(_fetch_cosz, client)
+
+
+async def fetch_jkrs_url(client: httpx.AsyncClient) -> str:
+    return await _throttled(_fetch_jkrs, client)
+
+
+async def download_image(url: str) -> tuple[str, bytes]:
+    host = urlparse(url).hostname or ""
+    if host.endswith("cosz.com"):
+        headers = COSZ_HEADERS
+    elif host.endswith("jk.rs"):
+        headers = JKRS_HEADERS
+    else:
+        # jk.rs 的图床（pic1.imgdb.cn 等）无需 Referer，用浏览器 UA 即可
+        headers = {"User-Agent": BROWSER_UA, "Referer": JKRS_BASE + "/"}
+    async with httpx.AsyncClient(timeout=IMAGE_TIMEOUT, follow_redirects=True) as client:
+        resp = await _get(client, url, headers=headers, timeout=IMAGE_TIMEOUT)
+    data = resp.content
+    if len(data) < 128:
+        raise RuntimeError("图片下载失败（内容为空）")
+    ext = url.split("?", 1)[0].rsplit(".", 1)[-1].lower()
+    if ext not in IMAGE_EXTS:
+        ext = "jpg"
+    basename = urlparse(url).path.rsplit("/", 1)[-1]
+    if not re.fullmatch(r"[\w.\-]+", basename or "") or "." not in basename:
+        basename = f"jk_{int(time.time())}.{ext}"
+    return basename, data
+
+
+jk_cmd = on_command("jk", priority=5, block=True)
+
+
+@jk_cmd.handle()
+async def handle_jk(bot: Bot, event: MessageEvent):
+    errors: list[str] = []
+    image_url: str | None = None
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0, connect=10.0),
+            headers={"User-Agent": BROWSER_UA},
+            follow_redirects=True,
+        ) as client:
+            for source in source_order():
+                try:
+                    if source == "cosz":
+                        image_url = await fetch_cosz_url(client)
+                    else:
+                        image_url = await fetch_jkrs_url(client)
+                    logger.info(f"JK: 使用来源 {source} 获取图片")
+                    break
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"JK: 来源 {source} 获取失败: {e}")
+                    errors.append(f"{source}: {e}")
+        if image_url is None:
+            raise RuntimeError("；".join(errors) or "所有来源均失败")
+        filename, data = await download_image(image_url)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"JK: 获取失败: {e}")
+        await jk_cmd.finish(f"获取失败：{e}")
+
+    thread_id = getattr(event, "message_thread_id", None)
+    chat_id = event.chat.id
+    try:
+        await bot.send_photo(
+            chat_id=chat_id,
+            photo=(filename, data),
+            message_thread_id=thread_id,
+        )
+    except ActionFailed:
+        try:
+            await bot.send_document(
+                chat_id=chat_id,
+                document=(filename, data),
+                message_thread_id=thread_id,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"JK: 发送失败: {e}")
+            await jk_cmd.finish(f"发送失败：{e}")
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"JK: 发送失败: {e}")
+        await jk_cmd.finish(f"发送失败：{e}")
