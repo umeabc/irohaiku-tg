@@ -13,7 +13,7 @@ irohaiku_bot 的 NoneBot2 + Telegram 插件集（部署目录 `/opt/nonebot2`）
 | `/jk` | JK 随机图 |
 | `/ip` | IP 地址信息查询 |
 | `/imgsearch` | 以图搜图 |
-| `/saoji` | 隐藏命令：PixiBB / Girl Atlas / Danryoku 随机图（spoiler） |
+| `/saoji` | 随机烧鸡（不适合公众场合使用） |
 
 隐藏命令：`/help`、`/ping`、`/echo`、`/saoji`，不在 Telegram 菜单中展示。
 
