@@ -10,14 +10,11 @@ import (
 )
 
 const (
-	PixibbHub        = "https://hub.pixibb.com"
-	PixibbAlbumsURL  = PixibbHub + "/albums/"
 	GirlAtlasBase    = "https://www.girl-atlas.com"
 	GirlAtlasListURL = GirlAtlasBase + "/daily-updates"
 	DanryokuBase     = "https://danryoku.com"
 
 	saojiMaxPageTries     = 3
-	saojiMaxPostTries     = 8
 	saojiMaxAtlasAlbums   = 4
 	saojiMaxDanryokuPosts = 6
 )
@@ -30,32 +27,10 @@ var danryokuCategoryPaths = []string{
 	"/category/country/taiwan/",
 }
 
+// Source weights for /saoji: Danryoku 75%, Girl Atlas 25%.
 var saojiWeights = []WeightedSource{
-	{Name: "pixibb", Weight: 0.25},
 	{Name: "girlatlas", Weight: 0.25},
-	{Name: "danryoku", Weight: 0.50},
-}
-
-var saojiExcludeCategories = map[string]bool{
-	"ai-lookbook": true, "almost-real": true, "anime": true, "toon-girls": true,
-}
-
-var saojiAITags = map[string]bool{
-	"ai": true, "ai-art": true, "ai-girl": true, "aigirl": true,
-	"ai-generated": true, "ai-enhanced": true, "midjourney": true, "stable-diffusion": true,
-}
-
-var pixibbPageHeaders = map[string]string{
-	"User-Agent":      BrowserUA,
-	"Referer":         PixibbHub + "/",
-	"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-	"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-}
-
-var pixibbImageHeaders = map[string]string{
-	"User-Agent": BrowserUA,
-	"Referer":    PixibbHub + "/",
-	"Accept":     "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+	{Name: "danryoku", Weight: 0.75},
 }
 
 var girlAtlasPageHeaders = map[string]string{
@@ -89,23 +64,17 @@ var saojiThrottle = &throttle{min: time.Second}
 // ---------------- regexes ----------------
 
 var (
-	pixibbMaxPageRe   = regexp.MustCompile(`/albums/page/(\d+)/`)
-	pixibbPostLinkRe  = regexp.MustCompile(`(?s)<h2[^>]*class="post-title[^"]*"[^>]*>\s*<a[^>]+href="([^"]+)"`)
-	pixibbArticleRe   = regexp.MustCompile(`(?s)<article[^>]*class="([^"]*)"`)
-	pixibbImgTagRe    = regexp.MustCompile(`(?i)<img[^>]*>`)
-	imgAttrDataSrcRe  = regexp.MustCompile(`data-src="([^"]+)"`)
-	imgAttrSrcRe      = regexp.MustCompile(`src="([^"]+)"`)
-	imgAttrLazyRe     = regexp.MustCompile(`data-lazy-src="([^"]+)"`)
-	imgAttrHTTPSrcRe  = regexp.MustCompile(`src="(https://[^"]+)"`)
-
 	atlasAlbumRe = regexp.MustCompile(`album\?id=([0-9a-f]{24})`)
 	atlasImageRe = regexp.MustCompile(`data-src="([^"]+)"`)
 
 	danryokuMaxPageRe = regexp.MustCompile(`/page/(\d+)/`)
 	danryokuPostRe    = regexp.MustCompile(`(?s)<h2[^>]*class="[^"]*gb-headline[^"]*"[^>]*>\s*<a[^>]+href="([^"]+)"`)
-)
 
-// ---------------- PixiBB ----------------
+	imgTagRe         = regexp.MustCompile(`(?i)<img[^>]*>`)
+	imgAttrLazyRe    = regexp.MustCompile(`data-lazy-src="([^"]+)"`)
+	imgAttrDataSrcRe = regexp.MustCompile(`data-src="([^"]+)"`)
+	imgAttrHTTPSrcRe = regexp.MustCompile(`src="(https://[^"]+)"`)
+)
 
 func regexIntMax(re *regexp.Regexp, s string) int {
 	max := 1
@@ -115,151 +84,6 @@ func regexIntMax(re *regexp.Regexp, s string) int {
 		}
 	}
 	return max
-}
-
-func parsePixibbPostLinks(html string) []string {
-	var links []string
-	for _, m := range pixibbPostLinkRe.FindAllStringSubmatch(html, -1) {
-		href := strings.TrimSpace(strings.ReplaceAll(m[1], "&amp;", "&"))
-		host := Host(href)
-		if host != "cosplay.pixibb.com" && host != "sexy.pixibb.com" {
-			continue
-		}
-		if !containsStr(links, href) {
-			links = append(links, href)
-		}
-	}
-	return links
-}
-
-func parsePixibbArticle(html string) (categories, tags map[string]bool, ok bool) {
-	m := pixibbArticleRe.FindStringSubmatch(html)
-	if m == nil {
-		return nil, nil, false
-	}
-	categories = map[string]bool{}
-	tags = map[string]bool{}
-	for _, c := range strings.Fields(m[1]) {
-		if strings.HasPrefix(c, "category-") {
-			categories[strings.TrimPrefix(c, "category-")] = true
-		} else if strings.HasPrefix(c, "tag-") {
-			tags[strings.TrimPrefix(c, "tag-")] = true
-		}
-	}
-	return categories, tags, true
-}
-
-func checkPixibbPost(categories, tags map[string]bool) string {
-	var excluded []string
-	for c := range categories {
-		if saojiExcludeCategories[c] {
-			excluded = append(excluded, c)
-		}
-	}
-	if len(excluded) > 0 {
-		sortStrings(excluded)
-		return fmt.Sprintf("排除分类 %v", excluded)
-	}
-	var aiTags []string
-	for t := range tags {
-		if saojiAITags[t] {
-			aiTags = append(aiTags, t)
-		}
-	}
-	if len(aiTags) > 0 {
-		sortStrings(aiTags)
-		return fmt.Sprintf("AI 标签 %v", aiTags)
-	}
-	return ""
-}
-
-func parsePixibbImages(html string) []string {
-	start := strings.Index(html, `class="entry-content`)
-	if start == -1 {
-		return nil
-	}
-	end := strings.Index(html[start:], "post-tags")
-	segment := ""
-	if end == -1 {
-		end = strings.Index(html[start:], "</article>")
-	}
-	if end == -1 {
-		segment = html[start:]
-	} else {
-		segment = html[start : start+end]
-	}
-	var urls []string
-	for _, tag := range pixibbImgTagRe.FindAllString(segment, -1) {
-		var url string
-		if m := imgAttrDataSrcRe.FindStringSubmatch(tag); m != nil {
-			url = m[1]
-		} else if m := imgAttrSrcRe.FindStringSubmatch(tag); m != nil {
-			url = m[1]
-		} else {
-			continue
-		}
-		url = strings.TrimSpace(strings.ReplaceAll(url, "&amp;", "&"))
-		if strings.HasPrefix(url, "//") {
-			url = "https:" + url
-		}
-		if !strings.HasPrefix(url, "https://") {
-			continue
-		}
-		if !IsImageExt(strings.ToLower(ImageExt(url))) {
-			continue
-		}
-		if !containsStr(urls, url) {
-			urls = append(urls, url)
-		}
-	}
-	return urls
-}
-
-func pickPixibbURL(ctx context.Context) (string, error) {
-	first, err := Get(ctx, PixibbAlbumsURL, pixibbPageHeaders, 25*time.Second)
-	if err != nil {
-		return "", err
-	}
-	maxPage := regexIntMax(pixibbMaxPageRe, string(first.Body))
-	reason := "没有符合条件的作品"
-	for try := 0; try < saojiMaxPageTries; try++ {
-		page := rand.IntN(maxPage) + 1
-		listing := string(first.Body)
-		if page != 1 {
-			resp, err := Get(ctx, fmt.Sprintf("%s/albums/page/%d/", PixibbHub, page), pixibbPageHeaders, 25*time.Second)
-			if err != nil {
-				return "", err
-			}
-			listing = string(resp.Body)
-		}
-		links := parsePixibbPostLinks(listing)
-		rand.Shuffle(len(links), func(i, j int) { links[i], links[j] = links[j], links[i] })
-		if len(links) > saojiMaxPostTries {
-			links = links[:saojiMaxPostTries]
-		}
-		for _, link := range links {
-			post, err := Get(ctx, link, pixibbPageHeaders, 25*time.Second)
-			if err != nil {
-				return "", err
-			}
-			cats, tags, ok := parsePixibbArticle(string(post.Body))
-			if !ok {
-				reason = "作品页缺少 article 信息"
-				continue
-			}
-			if skip := checkPixibbPost(cats, tags); skip != "" {
-				reason = skip
-				continue
-			}
-			images := parsePixibbImages(string(post.Body))
-			if len(images) == 0 {
-				reason = "作品没有解析到正文图片"
-				continue
-			}
-			return images[rand.IntN(len(images))], nil
-		}
-	}
-	return "", fmt.Errorf("没有符合条件的图片（%s）", reason)
 }
 
 // ---------------- Girl Atlas ----------------
@@ -375,7 +199,7 @@ func parseDanryokuImages(html string) []string {
 		segment = html[start:end]
 	}
 	var urls []string
-	for _, tag := range pixibbImgTagRe.FindAllString(segment, -1) {
+	for _, tag := range imgTagRe.FindAllString(segment, -1) {
 		var match []string
 		if m := imgAttrLazyRe.FindStringSubmatch(tag); m != nil {
 			match = m
@@ -454,12 +278,10 @@ func SaojiPickImageURL(ctx context.Context) (string, error) {
 			err    error
 		)
 		switch source {
-		case "pixibb":
-			imgURL, err = pickPixibbURL(ctx)
-		case "girlatlas":
-			imgURL, err = pickGirlAtlasURL(ctx)
-		default:
+		case "danryoku":
 			imgURL, err = pickDanryokuURL(ctx)
+		default:
+			imgURL, err = pickGirlAtlasURL(ctx)
 		}
 		if err == nil && imgURL != "" {
 			return imgURL, nil
@@ -482,7 +304,7 @@ func saojiImageHeaders(imgURL string) map[string]string {
 	case strings.HasSuffix(host, "danryoku.com"):
 		return danryokuImageHeaders
 	default:
-		return pixibbImageHeaders
+		return map[string]string{"User-Agent": BrowserUA}
 	}
 }
 

@@ -64,25 +64,30 @@ func TestBuildSetuCaptionTruncates(t *testing.T) {
 	}
 }
 
-func TestPixibbParsers(t *testing.T) {
-	html := `<h2 class="post-title border-effect"><a href="https://cosplay.pixibb.com/a/">A</a></h2>` +
-		`<h2 class="post-title"><a href="https://hub.pixibb.com/x/">B</a></h2>`
-	links := parsePixibbPostLinks(html)
-	if len(links) != 1 || links[0] != "https://cosplay.pixibb.com/a/" {
-		t.Errorf("unexpected links: %v", links)
+func TestSaojiWeights(t *testing.T) {
+	if len(saojiWeights) != 2 {
+		t.Fatalf("unexpected source count: %v", saojiWeights)
 	}
-	article := `<article id="post-1" class="post-details category-ai-lookbook tag-aigirl">`
-	cats, tags, ok := parsePixibbArticle(article)
-	if !ok || !cats["ai-lookbook"] || !tags["aigirl"] {
-		t.Errorf("unexpected article parse: %v %v %v", cats, tags, ok)
+	names := map[string]float64{}
+	for _, w := range saojiWeights {
+		names[w.Name] = w.Weight
 	}
-	if skip := checkPixibbPost(cats, tags); skip == "" {
-		t.Error("expected AI post to be skipped")
+	if _, ok := names["pixibb"]; ok {
+		t.Error("pixibb should no longer be a /saoji source")
 	}
-	body := `<div class="entry-content"><img src="https://x.pixibb.com/a.jpg"><img data-src="https://x.pixibb.com/b.webp"></div><div id="post-tags"></div>`
-	imgs := parsePixibbImages(body)
-	if len(imgs) != 2 {
-		t.Errorf("unexpected images: %v", imgs)
+	if names["danryoku"] != 0.75 || names["girlatlas"] != 0.25 {
+		t.Errorf("unexpected weights: %v", names)
+	}
+	counts := map[string]int{}
+	for i := 0; i < 4000; i++ {
+		order := WeightedOrder(saojiWeights)
+		if len(order) != 2 {
+			t.Fatalf("unexpected order: %v", order)
+		}
+		counts[order[0]]++
+	}
+	if counts["danryoku"] < 2700 || counts["danryoku"] > 3300 {
+		t.Errorf("danryoku primary count out of range: %d", counts["danryoku"])
 	}
 }
 

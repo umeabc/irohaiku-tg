@@ -64,10 +64,9 @@ DANBOORU_API_KEY=你的APIKey
   - 两次请求用相同 `per_page=20`，读取 `X-WP-TotalPages` 随机页 → 随机帖子 → 正文随机图（过滤缩略图/主题资源）
   - 首选来源失败时自动用另一来源兜底；浏览器 UA + 3 次重试 + 抓取间隔 ≥ 1 秒；图片仅内存处理，不落盘
 
-- `/saoji`（隐藏命令，不在菜单和帮助中展示）：随机发送一张图片（图片始终带 Telegram spoiler 遮罩），**三来源每次按权重随机**：
-  - **PixiBB**（25%）：抓取 `hub.pixibb.com/albums/` 列表取最大页码 → 随机页 → 随机作品页 → 正文 `entry-content` 内随机图片；通过作品页 `article` 的 `category-*` / `tag-*` class 排除二次元/AI 分类（`ai-lookbook`、`almost-real`、`anime`、`toon-girls`）和 AI 标签（`ai`、`aigirl`、`ai-generated` 等）；nude 作品不单独过滤
+- `/saoji`（隐藏命令，不在菜单和帮助中展示）：随机发送一张图片（图片始终带 Telegram spoiler 遮罩），**两来源每次按权重随机**：
   - **Girl Atlas**（25%）：抓取 `www.girl-atlas.com/daily-updates` 的相册列表 → 随机相册 → 页内随机一张大图（`!lrg`）
-  - **Danryoku**（50%）：抓取 `danryoku.com` 的 `cosplay` / `japan` / `china` / `korea` / `taiwan` 分类 → 随机分类 → 随机页 → 随机文章 → 正文 `id="post-content"` 内随机图片（`data-lazy-src`）
+  - **Danryoku**（75%）：抓取 `danryoku.com` 的 `cosplay` / `japan` / `china` / `korea` / `taiwan` 分类 → 随机分类 → 随机页 → 随机文章 → 正文 `id="post-content"` 内随机图片（`data-lazy-src`）
   - 首选来源失败时按顺序用其它来源兜底；浏览器 UA + 3 次重试 + 抓取间隔 ≥ 1 秒；图片仅内存处理，不落盘
 
 - `/ip <ipaddr>`：调用 [ip-api.com](http://ip-api.com) 查询 IP 信息（一条文本消息）
@@ -136,7 +135,7 @@ systemctl disable --now nonebot2   # 停止并取消开机自启
 │   ├── setu.py          # Lolicon 随机图插件
 │   ├── cos.py           # 三来源 cosplay 随机图插件
 │   ├── jk.py            # JK 随机图插件（cosz + jk.rs）
-│   ├── saoji.py         # PixiBB / Girl Atlas / Danryoku 随机图插件（隐藏命令 /saoji）
+│   ├── saoji.py         # Girl Atlas / Danryoku 随机图插件（隐藏命令 /saoji）
 │   ├── ipinfo.py        # /ip IP 信息查询插件
 │   ├── imgsearch.py     # /imgsearch 多平台以图搜图插件
 │   └── nonebot_plugin_astrbot_bridge/   # AstrBot 桥接（远端执行+回传）
