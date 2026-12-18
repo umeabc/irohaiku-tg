@@ -66,11 +66,12 @@ DANBOORU_API_KEY=你的APIKey
   - 两次请求用相同 `per_page=20`，读取 `X-WP-TotalPages` 随机页 → 随机帖子 → 正文随机图（过滤缩略图/主题资源）
   - 首选来源失败时自动用另一来源兜底；浏览器 UA + 3 次重试 + 抓取间隔 ≥ 1 秒；图片仅内存处理，不落盘
 
-- `/saoji`（隐藏命令，不在菜单和帮助中展示）：随机发送一张图片（图片始终带 Telegram spoiler 遮罩），**三来源每次按权重随机**：
+- `/saoji`（隐藏命令，不在菜单和帮助中展示）：随机发送一张图片（图片始终带 Telegram spoiler 遮罩），**四来源每次按权重随机**：
   - `/saoji <数量>`：可选的前置数量（1~10），如 `/saoji 5`；多张时合成一条相册（media group）发送，图片仍带 spoiler
-  - **MissKON**（50%）：通过 `misskon.com` 的 WordPress REST API（`/wp-json/wp/v2/posts?per_page=20&_fields=id,link,content`）取随机页 → 随机文章 → 正文 `content.rendered` 内随机图片（`data-src` / `src`，宿主支持 misskon.com / mrcong.com / bp.blogspot.com）
-  - **Girl Atlas**（25%）：抓取 `www.girl-atlas.com/daily-updates` 的相册列表 → 随机相册 → 页内随机一张大图（`!lrg`）
-  - **Danryoku**（25%）：抓取 `danryoku.com` 的 `cosplay` / `japan` / `china` / `korea` / `taiwan` 分类 → 随机分类 → 随机页 → 随机文章 → 正文 `id="post-content"` 内随机图片（`data-lazy-src`）
+  - **CoserLab**（50%）：通过 `coserlab.io` 的 WordPress REST API（`/wp-json/wp/v2/posts?per_page=20&_fields=id,link,content`）取随机页 → 随机文章 → 正文 `content.rendered` 内随机图片（`src` / `data-src`，限 `nian.nz` / `coserlab.io` 宿主且路径含 `/wp-content/`）
+  - **MissKON**（30%）：通过 `misskon.com` 的 WordPress REST API（`/wp-json/wp/v2/posts?per_page=20&_fields=id,link,content`）取随机页 → 随机文章 → 正文 `content.rendered` 内随机图片（`data-src` / `src`，宿主支持 misskon.com / mrcong.com / bp.blogspot.com）
+  - **Girl Atlas**（10%）：抓取 `www.girl-atlas.com/daily-updates` 的相册列表 → 随机相册 → 页内随机一张大图（`!lrg`）
+  - **Danryoku**（10%）：抓取 `danryoku.com` 的 `cosplay` / `japan` / `china` / `korea` / `taiwan` 分类 → 随机分类 → 随机页 → 随机文章 → 正文 `id="post-content"` 内随机图片（`data-lazy-src`）
   - 首选来源失败时按顺序用其它来源兜底；浏览器 UA + 3 次重试 + 抓取间隔 ≥ 1 秒；图片仅内存处理，不落盘
 
 - `/ip <ipaddr>`：调用 [ip-api.com](http://ip-api.com) 查询 IP 信息（一条文本消息）
@@ -139,7 +140,7 @@ systemctl disable --now nonebot2   # 停止并取消开机自启
 │   ├── setu.py          # Lolicon 随机图插件
 │   ├── cos.py           # 三来源 cosplay 随机图插件
 │   ├── jk.py            # JK 随机图插件（cosz + jk.rs）
-│   ├── saoji.py         # MissKON / Girl Atlas / Danryoku 随机图插件（隐藏命令 /saoji）
+│   ├── saoji.py         # CoserLab / MissKON / Girl Atlas / Danryoku 随机图插件（隐藏命令 /saoji）
 │   ├── ipinfo.py        # /ip IP 信息查询插件
 │   ├── imgsearch.py     # /imgsearch 多平台以图搜图插件
 │   └── nonebot_plugin_astrbot_bridge/   # AstrBot 桥接（远端执行+回传）

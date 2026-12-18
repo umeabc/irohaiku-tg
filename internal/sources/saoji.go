@@ -16,6 +16,8 @@ const (
 	DanryokuBase     = "https://danryoku.com"
 	MisskonBase      = "https://misskon.com"
 	MisskonPostsURL  = MisskonBase + "/wp-json/wp/v2/posts"
+	CoserLabBase     = "https://coserlab.io"
+	CoserLabPostsURL = CoserLabBase + "/wp-json/wp/v2/posts"
 
 	saojiMaxPageTries     = 3
 	saojiMaxAtlasAlbums   = 4
@@ -30,11 +32,12 @@ var danryokuCategoryPaths = []string{
 	"/category/country/taiwan/",
 }
 
-// Source weights for /saoji: MissKON 50%, Girl Atlas 25%, Danryoku 25%.
+// Source weights for /saoji: CoserLab 50%, MissKON 30%, Girl Atlas 10%, Danryoku 10%.
 var saojiWeights = []WeightedSource{
-	{Name: "girlatlas", Weight: 0.25},
-	{Name: "danryoku", Weight: 0.25},
-	{Name: "misskon", Weight: 0.50},
+	{Name: "coserlab", Weight: 0.50},
+	{Name: "misskon", Weight: 0.30},
+	{Name: "girlatlas", Weight: 0.10},
+	{Name: "danryoku", Weight: 0.10},
 }
 
 var girlAtlasPageHeaders = map[string]string{
@@ -73,6 +76,19 @@ var misskonPageHeaders = map[string]string{
 var misskonImageHeaders = map[string]string{
 	"User-Agent": BrowserUA,
 	"Referer":    MisskonBase + "/",
+	"Accept":     "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+}
+
+var coserLabPageHeaders = map[string]string{
+	"User-Agent":      BrowserUA,
+	"Referer":         CoserLabBase + "/",
+	"Accept":          "application/json, text/plain, */*",
+	"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+
+var coserLabImageHeaders = map[string]string{
+	"User-Agent": BrowserUA,
+	"Referer":    CoserLabBase + "/",
 	"Accept":     "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
 }
 
@@ -285,13 +301,6 @@ func pickDanryokuURL(ctx context.Context) (string, error) {
 
 // ---------------- MissKON ----------------
 
-type misskonPost struct {
-	Link    string `json:"link"`
-	Content struct {
-		Rendered string `json:"rendered"`
-	} `json:"content"`
-}
-
 func misskonHostOK(host, path string) bool {
 	h := strings.ToLower(host)
 	switch {
@@ -365,14 +374,14 @@ func pickMisskonURL(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
-	var posts []misskonPost
+	var posts []wpPost
 	if err := json.Unmarshal(resp.Body, &posts); err != nil {
 		return "", fmt.Errorf("misskon 返回非 JSON")
 	}
 	if len(posts) == 0 {
 		return "", fmt.Errorf("misskon 列表为空")
 	}
-	var withImages []misskonPost
+	var withImages []wpPost
 	for _, p := range posts {
 		if len(parseMisskonImages(p.Content.Rendered)) > 0 {
 			withImages = append(withImages, p)
@@ -383,6 +392,101 @@ func pickMisskonURL(ctx context.Context) (string, error) {
 	}
 	chosen := withImages[rand.IntN(len(withImages))]
 	imgs := parseMisskonImages(chosen.Content.Rendered)
+	return imgs[rand.IntN(len(imgs))], nil
+}
+
+// ---------------- CoserLab ----------------
+
+func coserLabHostOK(host string) bool {
+	h := strings.ToLower(host)
+	return h == "nian.nz" || strings.HasSuffix(h, ".nian.nz") ||
+		h == "coserlab.io" || strings.HasSuffix(h, ".coserlab.io")
+}
+
+func parseCoserLabImages(html string) []string {
+	var urls []string
+	for _, tag := range imgTagRe.FindAllString(html, -1) {
+		var match []string
+		if m := imgAttrLazyRe.FindStringSubmatch(tag); m != nil {
+			match = m
+		} else if m := imgAttrDataSrcRe.FindStringSubmatch(tag); m != nil {
+			match = m
+		} else if m := imgAttrHTTPSrcRe.FindStringSubmatch(tag); m != nil {
+			match = m
+		}
+		if match == nil {
+			continue
+		}
+		url := strings.TrimSpace(strings.ReplaceAll(match[1], "&amp;", "&"))
+		if strings.HasPrefix(url, "//") {
+			url = "https:" + url
+		}
+		if !strings.HasPrefix(url, "https://") {
+			continue
+		}
+		if !coserLabHostOK(Host(url)) {
+			continue
+		}
+		if !strings.Contains(strings.ToLower(Path(url)), "/wp-content/") {
+			continue
+		}
+		if !IsImageExt(strings.ToLower(ImageExt(url))) {
+			continue
+		}
+		if !containsStr(urls, url) {
+			urls = append(urls, url)
+		}
+	}
+	return urls
+}
+
+func pickCoserLabURL(ctx context.Context) (string, error) {
+	baseParams := map[string]string{
+		"per_page": "20",
+		"page":     "1",
+		"_fields":  "id,link,content",
+	}
+	first, err := Get(ctx, WithParams(CoserLabPostsURL, baseParams), coserLabPageHeaders, 25*time.Second)
+	if err != nil {
+		return "", err
+	}
+	totalPages := 1
+	if v := first.Header.Get("X-WP-TotalPages"); v != "" {
+		if n, err := parseIntStr(strings.TrimSpace(v)); err == nil && n > 0 {
+			totalPages = n
+		}
+	}
+	page := rand.IntN(totalPages) + 1
+	resp := first
+	if page != 1 {
+		params := map[string]string{
+			"per_page": "20",
+			"page":     fmt.Sprintf("%d", page),
+			"_fields":  "id,link,content",
+		}
+		resp, err = Get(ctx, WithParams(CoserLabPostsURL, params), coserLabPageHeaders, 25*time.Second)
+		if err != nil {
+			return "", err
+		}
+	}
+	var posts []wpPost
+	if err := json.Unmarshal(resp.Body, &posts); err != nil {
+		return "", fmt.Errorf("coserlab 返回非 JSON")
+	}
+	if len(posts) == 0 {
+		return "", fmt.Errorf("coserlab 列表为空")
+	}
+	var withImages []wpPost
+	for _, p := range posts {
+		if len(parseCoserLabImages(p.Content.Rendered)) > 0 {
+			withImages = append(withImages, p)
+		}
+	}
+	if len(withImages) == 0 {
+		return "", fmt.Errorf("coserlab 帖子没有解析到正文图片")
+	}
+	chosen := withImages[rand.IntN(len(withImages))]
+	imgs := parseCoserLabImages(chosen.Content.Rendered)
 	return imgs[rand.IntN(len(imgs))], nil
 }
 
@@ -402,6 +506,8 @@ func SaojiPickImageURL(ctx context.Context) (string, error) {
 			imgURL, err = pickDanryokuURL(ctx)
 		case "misskon":
 			imgURL, err = pickMisskonURL(ctx)
+		case "coserlab":
+			imgURL, err = pickCoserLabURL(ctx)
 		default:
 			imgURL, err = pickGirlAtlasURL(ctx)
 		}
@@ -427,6 +533,8 @@ func saojiImageHeaders(imgURL string) map[string]string {
 		return danryokuImageHeaders
 	case strings.HasSuffix(host, "misskon.com"), strings.HasSuffix(host, "mrcong.com"), strings.HasSuffix(host, "blogspot.com"):
 		return misskonImageHeaders
+	case coserLabHostOK(host):
+		return coserLabImageHeaders
 	default:
 		return map[string]string{"User-Agent": BrowserUA}
 	}

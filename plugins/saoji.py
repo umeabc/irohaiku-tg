@@ -1,12 +1,13 @@
-"""MissKON / Girl Atlas / Danryoku 随机图插件（隐藏命令）
+"""CoserLab / MissKON / Girl Atlas / Danryoku 随机图插件（隐藏命令）
 
 用法：
   /saoji <数量>    发送多张（1~10），如 /saoji 5；图片始终带 spoiler
 
 来源与权重（每次随机）：
-  - MissKON（50%）：misskon.com 的 WordPress REST API 随机页 → 随机文章 → 正文随机图片
-  - Girl Atlas（25%）：www.girl-atlas.com/daily-updates 随机相册 → 页内随机一张大图
-  - Danryoku（25%）：danryoku.com 的 cosplay / japan / china / korea / taiwan 分类
+  - CoserLab（50%）：coserlab.io 的 WordPress REST API 随机页 → 随机文章 → 正文随机图片
+  - MissKON（30%）：misskon.com 的 WordPress REST API 随机页 → 随机文章 → 正文随机图片
+  - Girl Atlas（10%）：www.girl-atlas.com/daily-updates 随机相册 → 页内随机一张大图
+  - Danryoku（10%）：danryoku.com 的 cosplay / japan / china / korea / taiwan 分类
     随机分类 → 随机页 → 随机文章 → 正文随机一张图
 
 实现要点：
@@ -36,6 +37,9 @@ DANRYOKU_BASE = "https://danryoku.com"
 MISSKON_BASE = "https://misskon.com"
 MISSKON_POSTS_URL = MISSKON_BASE + "/wp-json/wp/v2/posts"
 MISSKON_PER_PAGE = 20
+COSERLAB_BASE = "https://coserlab.io"
+COSERLAB_POSTS_URL = COSERLAB_BASE + "/wp-json/wp/v2/posts"
+COSERLAB_PER_PAGE = 20
 DANRYOKU_CATEGORY_PATHS = [
     "/category/cosplay/",
     "/category/country/japan/",
@@ -44,11 +48,12 @@ DANRYOKU_CATEGORY_PATHS = [
     "/category/country/taiwan/",
 ]
 
-# 来源权重（总和为 1）：MissKON 50%，Girl Atlas 25%，Danryoku 25%
+# 来源权重（总和为 1）：CoserLab 50%，MissKON 30%，Girl Atlas 10%，Danryoku 10%
 SOURCE_WEIGHTS: tuple[tuple[str, float], ...] = (
-    ("girlatlas", 0.25),
-    ("danryoku", 0.25),
-    ("misskon", 0.50),
+    ("coserlab", 0.50),
+    ("misskon", 0.30),
+    ("girlatlas", 0.10),
+    ("danryoku", 0.10),
 )
 
 BROWSER_UA = (
@@ -87,6 +92,17 @@ MISSKON_PAGE_HEADERS = {
 MISSKON_IMAGE_HEADERS = {
     "User-Agent": BROWSER_UA,
     "Referer": MISSKON_BASE + "/",
+    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+}
+COSERLAB_PAGE_HEADERS = {
+    "User-Agent": BROWSER_UA,
+    "Referer": COSERLAB_BASE + "/",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+COSERLAB_IMAGE_HEADERS = {
+    "User-Agent": BROWSER_UA,
+    "Referer": COSERLAB_BASE + "/",
     "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
 }
 IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif"}
@@ -385,6 +401,88 @@ async def pick_misskon_url(client: httpx.AsyncClient) -> str:
     return random.choice(parse_misskon_images((chosen.get("content") or {}).get("rendered") or ""))
 
 
+# ---------------- CoserLab ----------------
+def _coserlab_host_ok(host: str) -> bool:
+    host = (host or "").lower()
+    return (
+        host == "nian.nz"
+        or host.endswith(".nian.nz")
+        or host == "coserlab.io"
+        or host.endswith(".coserlab.io")
+    )
+
+
+def parse_coserlab_images(html: str) -> list[str]:
+    """提取文章正文（content.rendered）中的 CoserLab 图库图片地址。"""
+    urls: list[str] = []
+    for tag in re.findall(r"<img[^>]*>", html, re.I):
+        match = (
+            re.search(r'data-lazy-src="([^"]+)"', tag)
+            or re.search(r'data-src="([^"]+)"', tag)
+            or re.search(r'src="(https://[^"]+)"', tag)
+        )
+        if not match:
+            continue
+        url = match.group(1).replace("&amp;", "&").strip()
+        if url.startswith("//"):
+            url = "https:" + url
+        if not url.startswith("https://"):
+            continue
+        parsed = urlparse(url)
+        if not _coserlab_host_ok(parsed.hostname or ""):
+            continue
+        if "/wp-content/" not in parsed.path.lower():
+            continue
+        ext = (parsed.path.rsplit(".", 1)[-1] if "." in parsed.path else "").lower()
+        if ext not in IMAGE_EXTS:
+            continue
+        if url not in urls:
+            urls.append(url)
+    return urls
+
+
+async def pick_coserlab_url(client: httpx.AsyncClient) -> str:
+    """CoserLab：WP REST 随机页 → 随机文章 → 正文随机一张图。"""
+    base = {
+        "per_page": str(COSERLAB_PER_PAGE),
+        "page": "1",
+        "_fields": "id,link,content",
+    }
+    first = await _get(
+        client,
+        f"{COSERLAB_POSTS_URL}?{urlencode(base)}",
+        headers=COSERLAB_PAGE_HEADERS,
+        timeout=PAGE_TIMEOUT,
+    )
+    try:
+        total_pages = max(1, int(first.headers.get("x-wp-totalpages") or 1))
+    except ValueError:
+        total_pages = 1
+    page = random.randint(1, total_pages)
+    if page == 1:
+        resp = first
+    else:
+        resp = await _get(
+            client,
+            f"{COSERLAB_POSTS_URL}?{urlencode({**base, 'page': str(page)})}",
+            headers=COSERLAB_PAGE_HEADERS,
+            timeout=PAGE_TIMEOUT,
+        )
+    try:
+        posts = resp.json()
+    except ValueError:
+        raise RuntimeError("coserlab 返回非 JSON") from None
+    if not isinstance(posts, list) or not posts:
+        raise RuntimeError("coserlab 列表为空")
+    with_images = [
+        p for p in posts if isinstance(p, dict) and parse_coserlab_images((p.get("content") or {}).get("rendered") or "")
+    ]
+    if not with_images:
+        raise RuntimeError("coserlab 帖子没有解析到正文图片")
+    chosen = random.choice(with_images)
+    return random.choice(parse_coserlab_images((chosen.get("content") or {}).get("rendered") or ""))
+
+
 # ---------------- 获取与下载 ----------------
 async def fetch_image_url() -> str:
     """按权重随机选来源，返回一张图片地址；失败时用另一个来源兜底。"""
@@ -406,6 +504,8 @@ async def fetch_image_url() -> str:
                         return await pick_girlatlas_url(client)
                     if source == "misskon":
                         return await pick_misskon_url(client)
+                    if source == "coserlab":
+                        return await pick_coserlab_url(client)
                     return await pick_danryoku_url(client)
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"Saoji: 来源 {source} 获取失败: {e}")
@@ -419,6 +519,8 @@ def _image_headers(url: str) -> dict[str, str]:
         return DANRYOKU_IMAGE_HEADERS
     if host.endswith(("misskon.com", "mrcong.com", "blogspot.com")):
         return MISSKON_IMAGE_HEADERS
+    if host.endswith(("nian.nz", "coserlab.io")):
+        return COSERLAB_IMAGE_HEADERS
     return GIRLATLAS_IMAGE_HEADERS
 
 

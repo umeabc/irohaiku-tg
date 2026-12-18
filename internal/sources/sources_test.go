@@ -26,7 +26,7 @@ func TestParseDanbooruArgs(t *testing.T) {
 func TestNormalizeSource(t *testing.T) {
 	cases := map[string]string{
 		"https://i.pximg.net/img-original/img/2025/11/09/21/46/18/137287454_p0.jpg": "https://www.pixiv.net/artworks/137287454",
-		"https://www.pixiv.net/member_illust.php?mode=medium&illust_id=123":        "https://www.pixiv.net/artworks/123",
+		"https://www.pixiv.net/member_illust.php?mode=medium&illust_id=123":         "https://www.pixiv.net/artworks/123",
 		"https://twitter.com/a/status/1":                                            "https://twitter.com/a/status/1",
 	}
 	for in, want := range cases {
@@ -126,7 +126,7 @@ func TestFetchSetuPostSendsJSONBody(t *testing.T) {
 }
 
 func TestSaojiWeights(t *testing.T) {
-	if len(saojiWeights) != 3 {
+	if len(saojiWeights) != 4 {
 		t.Fatalf("unexpected source count: %v", saojiWeights)
 	}
 	names := map[string]float64{}
@@ -136,18 +136,21 @@ func TestSaojiWeights(t *testing.T) {
 	if _, ok := names["pixibb"]; ok {
 		t.Error("pixibb should no longer be a /saoji source")
 	}
-	if names["misskon"] != 0.50 || names["danryoku"] != 0.25 || names["girlatlas"] != 0.25 {
+	if names["coserlab"] != 0.50 || names["misskon"] != 0.30 || names["danryoku"] != 0.10 || names["girlatlas"] != 0.10 {
 		t.Errorf("unexpected weights: %v", names)
 	}
 	counts := map[string]int{}
 	for i := 0; i < 4000; i++ {
 		order := WeightedOrder(saojiWeights)
-		if len(order) != 3 {
+		if len(order) != 4 {
 			t.Fatalf("unexpected order: %v", order)
 		}
 		counts[order[0]]++
 	}
-	if counts["misskon"] < 1700 || counts["misskon"] > 2300 {
+	if counts["coserlab"] < 1700 || counts["coserlab"] > 2300 {
+		t.Errorf("coserlab primary count out of range: %d", counts["coserlab"])
+	}
+	if counts["misskon"] < 1000 || counts["misskon"] > 1400 {
 		t.Errorf("misskon primary count out of range: %d", counts["misskon"])
 	}
 }
@@ -186,6 +189,22 @@ func TestMisskonParsers(t *testing.T) {
 		`<img src="https://other.com/uploads/y.jpg">`
 	imgs := parseMisskonImages(body)
 	if len(imgs) != 2 || !strings.Contains(imgs[0], "kul.misskon.com") || !strings.Contains(imgs[1], "misskon.com/media") {
+		t.Errorf("unexpected images: %v", imgs)
+	}
+}
+
+func TestCoserLabParsers(t *testing.T) {
+	body := `<img loading="lazy" src="https://autoselect.nian.nz/wp-content/2026/11/a-scaled.jpg" srcset="https://autoselect.nian.nz/wp-content/2026/11/a-scaled.jpg 2560w, https://autoselect.nian.nz/wp-content/2026/11/a-450x300.jpg 450w" />` +
+		`<img data-src="https://autoselect.nian.nz/wp-content/2026/11/b.webp">` +
+		`<img src="https://images.example.com/wp-content/x.jpg">` +
+		`<img src="https://coserlab.io/wp-content/uploads/c.png">` +
+		`<img src="https://autoselect.nian.nz/logo.png">` +
+		`<img src="https://autoselect.nian.nz/wp-content/2026/11/a-scaled.jpg">`
+	imgs := parseCoserLabImages(body)
+	if len(imgs) != 3 ||
+		imgs[0] != "https://autoselect.nian.nz/wp-content/2026/11/a-scaled.jpg" ||
+		imgs[1] != "https://autoselect.nian.nz/wp-content/2026/11/b.webp" ||
+		imgs[2] != "https://coserlab.io/wp-content/uploads/c.png" {
 		t.Errorf("unexpected images: %v", imgs)
 	}
 }
