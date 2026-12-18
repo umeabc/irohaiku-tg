@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+name="irohaiku-tg"
+description="irohaiku Telegram Bot (Go)"
+
+supervisor=supervise-daemon
+command="/opt/irohaiku-tg/run.sh"
+pidfile="/run/irohaiku-tg.pid"
+respawn_delay=3
+respawn_max=0
+
+depend() {
+	need net
+	after nginx
+}

@@ -202,6 +202,8 @@ SAUCENAO_API_KEY=<你的 SauceNAO API Key>
 
 - 入口：`cmd/irohaiku-bot`；部署：`/opt/irohaiku-tg/irohaiku-bot` + `.env` + `data/`（`danbooru_seen.json` 与旧版相同路径）。
 - systemd unit：`irohaiku-tg.service`（`GOMEMLIMIT=128MiB`、`MemoryHigh=128M`、`MemoryMax=192M`）。
+- Alpine（OpenRC）部署：`apk add nginx curl font-noto-cjk`；`alpine/irohaiku-tg.init` → `/etc/init.d/irohaiku-tg`（supervise-daemon 自动重启，日志 `/var/log/irohaiku-tg.log`）、`alpine/run.sh` → `/opt/irohaiku-tg/run.sh`（`GOMEMLIMIT=128MiB`）、`alpine/9-1-bridge.conf` → `/etc/nginx/http.d/9-1-bridge.conf`；`rc-update add nginx default && rc-update add irohaiku-tg default`。`font-noto-cjk` 是桥接 `/ip` 渲染 PNG 必需的。
+- 公网入口（仅 IPv6 的机器）：Cloudflare 橙云 + `9-1.basmc.org` 的 AAAA 记录指向 IPv6 源站，回源 `:8443` → nginx（证书 `/etc/ssl/acme/basmc.{crt,key}`，`*.basmc.org`）→ `127.0.0.1:8080`。这样 IPv4 客户端（含 AstrBot）可正常访问，入口 URL 不变。
 - `internal/commands` 返回结构化 `Result`（文本 / 图片），Telegram 前端与桥接前端共用同一套命令逻辑：
   - Telegram 用 `gopkg.in/telebot.v4`：`/saoji` 始终 `HasSpoiler`，`/setu` R18 与 `/danbooru` rating `q`/`e` 加 spoiler；photo 发送失败降级为 document；命令菜单只注册 `/start /danbooru /setu /cos /jk /ip /imgsearch`。
   - `/imgsearch` 的三种触发方式（图片说明、回复图片、120 秒内发图）由 `internal/telegram` + `internal/commands/imgsearch.go` 处理。
