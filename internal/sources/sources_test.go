@@ -208,3 +208,78 @@ func TestCoserLabParsers(t *testing.T) {
 		t.Errorf("unexpected images: %v", imgs)
 	}
 }
+
+func TestCosWeights(t *testing.T) {
+	if len(cosWeights) != 4 {
+		t.Fatalf("unexpected cos source count: %v", cosWeights)
+	}
+	names := map[string]float64{}
+	for _, w := range cosWeights {
+		names[w.Name] = w.Weight
+	}
+	for _, name := range []string{"jkapi", "pandadiu", "cosz", "a2cy"} {
+		if names[name] != 0.25 {
+			t.Errorf("unexpected weight for %s: %v (all: %v)", name, names[name], names)
+		}
+	}
+	counts := map[string]int{}
+	for i := 0; i < 4000; i++ {
+		order := WeightedOrder(cosWeights)
+		if len(order) != 4 {
+			t.Fatalf("unexpected order: %v", order)
+		}
+		counts[order[0]]++
+	}
+	for name, n := range counts {
+		if n < 850 || n > 1150 {
+			t.Errorf("%s primary count out of range: %d", name, n)
+		}
+	}
+}
+
+func TestA2cyParsers(t *testing.T) {
+	listing := `<a href="/phone/list/cos/2506.html">x</a>` +
+		`<a href="/acg/cos/cosplay/2023-12-21/1834.html">y</a>` +
+		`<a href="/phone/list/cos/2506.html">dup</a>` +
+		`<a href="/acg/cos/index_2.html">2</a>` +
+		`<a href="/phone/list/pic/2020-07-03/1034.html">pic</a>`
+	posts := parseA2cyPosts(listing)
+	if len(posts) != 2 ||
+		posts[0] != CosA2cyBase+"/acg/cos/cosplay/2023-12-21/1834.html" ||
+		posts[1] != CosA2cyBase+"/phone/list/cos/2506.html" {
+		t.Errorf("unexpected posts: %v", posts)
+	}
+	if max := regexIntMax(cosA2cyPageRe, listing); max != 2 {
+		t.Errorf("max page = %d; want 2", max)
+	}
+
+	phone := `<div class="imgBox">` +
+		`<p><img src="/d/file/phone/list/cos/2026-12-18/a.jpg" /></p>` +
+		`<p><img class="lazy" data-loadsrc="/d/file/phone/list/cos/2026-12-18/b.webp" /></p>` +
+		`<img src="//a2cy.com/d/file/phone/list/cos/2026-12-18/c.png">` +
+		`<img src="https://pic.yupoo.com/pushfriends/x.jpg">` +
+		`<img src="/skin/default/cyz/images/logo.png">` +
+		`<img src="/d/file/phone/list/cos/2026-12-18/a.jpg">` +
+		`</div>` +
+		`<div class="check-ranking"><img data-loadsrc="/d/file/rec.jpg"></div>`
+	imgs := parseA2cyImages(phone)
+	if len(imgs) != 3 ||
+		imgs[0] != "https://a2cy.com/d/file/phone/list/cos/2026-12-18/a.jpg" ||
+		imgs[1] != "https://a2cy.com/d/file/phone/list/cos/2026-12-18/b.webp" ||
+		imgs[2] != "https://a2cy.com/d/file/phone/list/cos/2026-12-18/c.png" {
+		t.Errorf("unexpected phone images: %v", imgs)
+	}
+
+	old := `<div class="cy_cosCon"><h1>x</h1>` +
+		`<div class="w maxImg tc"><p><img src="/d/file/phone/list/cos/2023-12-21/a.jpg"></p>` +
+		`<p><img class="lazy" data-loadsrc="/d/file/phone/list/cos/2023-12-21/b.jpg"></p>` +
+		`<p><img src="https://pic.yupoo.com/pushfriends/x.jpg"></p></div>` +
+		`<div class="w"><div class="cy_ranking"><img data-loadsrc="/d/file/phone/list/cos/2020-06-08/rec.jpg"></div></div>` +
+		`</div><div class="cy_indexSidebar"><img src="/d/file/phone/list/cos/2023-06-30/side.jpg"></div>`
+	imgs = parseA2cyImages(old)
+	if len(imgs) != 2 ||
+		imgs[0] != "https://a2cy.com/d/file/phone/list/cos/2023-12-21/a.jpg" ||
+		imgs[1] != "https://a2cy.com/d/file/phone/list/cos/2023-12-21/b.jpg" {
+		t.Errorf("unexpected old images: %v", imgs)
+	}
+}

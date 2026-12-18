@@ -53,10 +53,11 @@ DANBOORU_API_KEY=你的APIKey
   - 说明：`/setu` 未做跨请求去重（与 `/danbooru` 不同）；如需避免重复可后续加记录
   - R18 图片会加 Telegram spoiler 遮罩
 
-- `/cos`：随机获取一张 cosplay 图片并发送（只发图片，无文字），**三来源加权随机**：
-  - **JKAPI 半次元 cosplay（50%）**：[bcy_cos](https://jkapi.com/doc/bcy_cos.html)，返回 JSON 的 `content` 图片地址；优先请求 `https://d-hk-01.aaapi.top/api/bcy_cos`（该域名当前对该接口返回 404），失败回退主域名 `https://jkapi.com/api/bcy_cos`；参数名为 `apiKey`
+- `/cos`：随机获取一张 cosplay 图片并发送（只发图片，无文字），**四来源均分权重（各 25%）**：
+  - **JKAPI 半次元 cosplay（25%）**：[bcy_cos](https://jkapi.com/doc/bcy_cos.html)，返回 JSON 的 `content` 图片地址；优先请求 `https://d-hk-01.aaapi.top/api/bcy_cos`（该域名当前对该接口返回 404），失败回退主域名 `https://jkapi.com/api/bcy_cos`；参数名为 `apiKey`
   - **pandadiu.com（25%）**：抓取 COS 聚合分类（30 = 正片 31 + 场照 75）列表页随机页 → 随机帖子 → 帖子正文 `.con` 内随机图片；按站点建议限制抓取间隔≥1 秒；使用浏览器 UA + 3 次重试（跨境线路偶发超时）
   - **cosz.com（25%）**：通过 WordPress REST API（`/wp-json/wp/v2/posts?categories=3`，Cosplay 分类）取随机页 → 随机帖子 → 正文 `.rendered` 内的图片（过滤 `/thumb/`）；浏览器 UA + 3 次重试，抓取间隔≥1 秒
+  - **a2cy.com（25%）**：抓取 `/acg/cos/` 分类列表（`index_N.html` 随机页）→ 随机文章（`/acg/cos/cosplay/...` 或 `/phone/list/cos/...`）→ 正文图库（`imgBox` / `cy_cosCon`）内随机一张本站图（`/d/file/`）；站点 DNS 在部分网络会返回不可达 CDN 节点，Go 版抓取时优先直连实测可达的边缘 IP（保留 SNI 校验），失败再回退系统 DNS；抓取间隔≥1 秒
   - 按权重选出首选来源；失败时依次用剩余来源兜底，全部失败才报错
   - 图片在内存中下载并上传，不落盘；发送失败时自动降级为文档发送
 
@@ -138,7 +139,7 @@ systemctl disable --now nonebot2   # 停止并取消开机自启
 │   ├── basic.py         # 示例命令：/start /help /ping /echo
 │   ├── danbooru.py      # Danbooru 随机图插件
 │   ├── setu.py          # Lolicon 随机图插件
-│   ├── cos.py           # 三来源 cosplay 随机图插件
+│   ├── cos.py           # 四来源 cosplay 随机图插件
 │   ├── jk.py            # JK 随机图插件（cosz + jk.rs）
 │   ├── saoji.py         # CoserLab / MissKON / Girl Atlas / Danryoku 随机图插件（隐藏命令 /saoji）
 │   ├── ipinfo.py        # /ip IP 信息查询插件

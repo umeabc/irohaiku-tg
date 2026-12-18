@@ -4,9 +4,10 @@
   /cos    随机获取一张 cosplay 图片并发送
 
 来源与权重（每次随机）：
-  - JKAPI 半次元 cosplay 接口（50%）：https://jkapi.com/api/bcy_cos
+  - JKAPI 半次元 cosplay 接口（25%）：https://jkapi.com/api/bcy_cos
   - pandadiu.com（25%）：COS 聚合分类 30，列表页随机页 -> 随机帖子 -> 正文 .con 内随机图
   - cosz.com（25%）：WordPress REST API 取 Cosplay 分类（3）随机页 -> 随机帖子 -> 正文随机图
+  - a2cy.com（25%）：/acg/cos/ 分类列表随机页 -> 随机文章 -> 正文图库随机图
 
   按权重选出首选来源；失败时依次用剩余来源兜底，全部失败才报错。
   图片下载到内存后直接上传 Telegram，不落盘。
@@ -52,11 +53,16 @@ COSZ_BASE = "https://cosz.com"
 COSZ_CAT = 3  # Cosplay 分类
 COSZ_PER_PAGE = 20
 
+# ---- a2cy ----
+A2CY_BASE = "https://a2cy.com"
+A2CY_CAT_PATH = "/acg/cos/"
+
 # 来源权重（总和为 1），每次随机选一个首选来源
 SOURCE_WEIGHTS: tuple[tuple[str, float], ...] = (
-    ("jkapi", 0.50),
+    ("jkapi", 0.25),
     ("pandadiu", 0.25),
     ("cosz", 0.25),
+    ("a2cy", 0.25),
 )
 
 USER_AGENT = "irohaiku-telegram-bot/1.0 (Telegram bot; https://t.me/irohaiku_bot)"
@@ -78,6 +84,17 @@ COSZ_HEADERS = {
     "Referer": COSZ_BASE + "/",
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+A2CY_PAGE_HEADERS = {
+    "User-Agent": BROWSER_UA,
+    "Referer": A2CY_BASE + A2CY_CAT_PATH,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+A2CY_IMAGE_HEADERS = {
+    "User-Agent": BROWSER_UA,
+    "Referer": A2CY_BASE + "/",
+    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
 }
 API_HEADERS = {"User-Agent": USER_AGENT, "Accept": "application/json"}
 
@@ -325,6 +342,134 @@ async def fetch_cosz_url(client: httpx.AsyncClient) -> str:
         return await _fetch_cosz(client)
 
 
+# ---------------- a2cy ----------------
+_a2cy_lock = asyncio.Lock()
+_a2cy_last = 0.0
+_A2CY_MIN_INTERVAL = 1.0
+
+
+def _a2cy_page_url(page: int) -> str:
+    if page <= 1:
+        return A2CY_BASE + A2CY_CAT_PATH
+    return f"{A2CY_BASE}{A2CY_CAT_PATH}index_{page}.html"
+
+
+def _parse_a2cy_posts(html: str) -> list[str]:
+    """从分类列表页提取文章链接（旧版 /acg/cos/cosplay/... 与移动版 /phone/list/cos/...）。"""
+    out: list[str] = []
+    patterns = (
+        r'href="(/acg/cos/cosplay/\d{4}-\d{2}-\d{2}/\d+\.html)"',
+        r'href="(/phone/list/cos/\d+\.html)"',
+    )
+    for pattern in patterns:
+        for path in re.findall(pattern, html):
+            url = A2CY_BASE + path.replace("&amp;", "&")
+            if url not in out:
+                out.append(url)
+    return out
+
+
+def _parse_a2cy_images(html: str) -> list[str]:
+    """提取文章正文图库内的 a2cy 本站图片（过滤推荐位与失效外链图床）。"""
+    start = html.find('class="imgBox"')
+    end_markers = ('class="check-ranking"', "<!-- 猜你喜欢 -->")
+    if start == -1:
+        start = html.find('class="cy_cosCon"')
+        end_markers = ('class="cy_ranking"', 'class="cy_indexSidebar"')
+    if start == -1:
+        return []
+    segment = html[start:]
+    end = len(segment)
+    for marker in end_markers:
+        idx = segment.find(marker)
+        if idx != -1 and idx < end:
+            end = idx
+    segment = segment[:end]
+
+    urls: list[str] = []
+    for tag in re.findall(r"<img[^>]*>", segment, re.I):
+        match = (
+            re.search(r'data-loadsrc="([^"]+)"', tag)
+            or re.search(r'data-original="([^"]+)"', tag)
+            or re.search(r'data-src="([^"]+)"', tag)
+            or re.search(r'\ssrc="([^"]+)"', tag)
+        )
+        if not match:
+            continue
+        raw = match.group(1).replace("&amp;", "&").strip()
+        if not raw or raw.startswith("data:"):
+            continue
+        if raw.startswith("//"):
+            raw = "https:" + raw
+        if raw.startswith("https://"):
+            url = raw
+        elif raw.startswith("http://"):
+            url = "https://" + raw[len("http://") :]
+        elif raw.startswith("/"):
+            url = A2CY_BASE + raw
+        else:
+            url = A2CY_BASE + "/" + raw
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if not (host == "a2cy.com" or host.endswith(".a2cy.com")):
+            continue
+        if not parsed.path.startswith("/d/file/"):
+            continue
+        ext = (parsed.path.rsplit(".", 1)[-1] if "." in parsed.path else "").lower()
+        if ext not in IMAGE_EXTS:
+            continue
+        if url not in urls:
+            urls.append(url)
+    return urls
+
+
+async def _fetch_a2cy(client: httpx.AsyncClient) -> str:
+    """a2cy：分类列表随机页 → 随机文章 → 正文随机一张图。"""
+    timeout = httpx.Timeout(20.0, connect=6.0)
+    first = await _get(client, _a2cy_page_url(1), headers=A2CY_PAGE_HEADERS, timeout=timeout)
+    html = first.text
+    pages = [int(x) for x in re.findall(r"index_(\d+)\.html", html)]
+    max_page = max([1, *pages])
+    posts = _parse_a2cy_posts(html)
+    page = random.randint(1, max_page)
+    if page != 1:
+        try:
+            resp = await _get(
+                client, _a2cy_page_url(page), headers=A2CY_PAGE_HEADERS, timeout=timeout
+            )
+            page_posts = _parse_a2cy_posts(resp.text)
+            if page_posts:
+                posts = page_posts
+        except RuntimeError:
+            pass
+    if not posts:
+        raise RuntimeError("a2cy 列表解析失败")
+    random.shuffle(posts)
+    reason = "文章没有解析到图片"
+    for post_url in posts[:3]:
+        try:
+            post = await _get(client, post_url, headers=A2CY_PAGE_HEADERS, timeout=timeout)
+        except RuntimeError as e:
+            reason = str(e)
+            continue
+        imgs = _parse_a2cy_images(post.text)
+        if imgs:
+            return random.choice(imgs)
+        reason = "文章没有解析到图片"
+    raise RuntimeError(f"a2cy 没有可用图片（{reason}）")
+
+
+async def fetch_a2cy_url(client: httpx.AsyncClient) -> str:
+    """限制访问频率（最短间隔 1 秒）后抓取 a2cy 随机图地址。"""
+    global _a2cy_last
+    async with _a2cy_lock:
+        wait = _a2cy_last + _A2CY_MIN_INTERVAL - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _a2cy_last = time.monotonic()
+        return await _fetch_a2cy(client)
+
+
 # ---------------- 下载与发送 ----------------
 def _download_headers(url: str) -> dict[str, str]:
     host = urlparse(url).hostname or ""
@@ -332,6 +477,8 @@ def _download_headers(url: str) -> dict[str, str]:
         return PDD_HEADERS
     if host.endswith("cosz.com"):
         return COSZ_HEADERS
+    if host.endswith("a2cy.com"):
+        return A2CY_IMAGE_HEADERS
     return {"User-Agent": USER_AGENT, "Referer": "https://jkapi.com/"}
 
 
@@ -379,6 +526,8 @@ async def handle_cos(bot: Bot, event: MessageEvent):
                         image_url = await fetch_pandadiu_url(client)
                     elif source == "cosz":
                         image_url = await fetch_cosz_url(client)
+                    elif source == "a2cy":
+                        image_url = await fetch_a2cy_url(client)
                     else:
                         image_url = await fetch_image_url(client)
                     logger.info(f"Cos: 使用来源 {source} 获取图片")

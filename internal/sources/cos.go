@@ -17,6 +17,8 @@ const (
 	CosCozBase      = "https://cosz.com"
 	CosCozCat       = 3
 	CosCozPerPage   = 20
+	CosA2cyBase     = "https://a2cy.com"
+	CosA2cyCatPath  = "/acg/cos/"
 )
 
 // JKAPI bases (first is tried first, then the fallback domain).
@@ -24,11 +26,12 @@ var cosAPIBaseList = []string{"https://d-hk-01.aaapi.top", "https://jkapi.com"}
 
 const cosAPIPath = "/api/bcy_cos"
 
-// Weighted source list for /cos, matching the Python implementation.
+// Weighted source list for /cos: four sources, 25% each.
 var cosWeights = []WeightedSource{
-	{Name: "jkapi", Weight: 0.50},
+	{Name: "jkapi", Weight: 0.25},
 	{Name: "pandadiu", Weight: 0.25},
 	{Name: "cosz", Weight: 0.25},
+	{Name: "a2cy", Weight: 0.25},
 }
 
 // WeightedSource is one entry of a weighted random pick.
@@ -84,6 +87,22 @@ var cosCozHeaders = map[string]string{
 	"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
 }
 
+var cosA2cyPageHeaders = map[string]string{
+	"User-Agent":      BrowserUA,
+	"Referer":         CosA2cyBase + CosA2cyCatPath,
+	"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+	"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+
+var cosA2cyImageHeaders = map[string]string{
+	"User-Agent": BrowserUA,
+	"Referer":    CosA2cyBase + "/",
+	"Accept":     "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+}
+
+// a2cy.com 的 DNS 在部分网络会返回不可达的 CDN 边缘节点，这里是实测可直连的备用 IP。
+var cosA2cyIPs = []string{"159.226.227.29", "119.233.148.42"}
+
 var cosAPIHeaders = map[string]string{
 	"User-Agent": BotUA,
 	"Accept":     "application/json",
@@ -105,8 +124,9 @@ func (t *throttle) wait(ctx context.Context) {
 }
 
 var (
-	cosPDDThrottle = &throttle{min: time.Second}
-	cosCozThrottle = &throttle{min: time.Second}
+	cosPDDThrottle  = &throttle{min: time.Second}
+	cosCozThrottle  = &throttle{min: time.Second}
+	cosA2cyThrottle = &throttle{min: time.Second}
 )
 
 func cosJKAPIURL(ctx context.Context, base, key string) (string, error) {
@@ -325,7 +345,152 @@ func fetchCosCoz(ctx context.Context) (string, error) {
 // CoszPostsURL returns the WP REST posts endpoint (variable to ease testing).
 var CoszPostsURL = func() string { return CosCozBase + "/wp-json/wp/v2/posts" }
 
-// CosPickImageURL picks an image URL from the three weighted sources.
+// ---------------- a2cy ----------------
+
+var (
+	cosA2cyPageRe      = regexp.MustCompile(`index_(\d+)\.html`)
+	cosA2cyOldPostRe   = regexp.MustCompile(`href="(/acg/cos/cosplay/\d{4}-\d{2}-\d{2}/\d+\.html)"`)
+	cosA2cyPhonePostRe = regexp.MustCompile(`href="(/phone/list/cos/\d+\.html)"`)
+	cosA2cyLoadSrcRe   = regexp.MustCompile(`data-loadsrc="([^"]+)"`)
+	cosA2cyDataOrigRe  = regexp.MustCompile(`data-original="([^"]+)"`)
+	cosA2cySrcRe       = regexp.MustCompile(`\ssrc="([^"]+)"`)
+)
+
+func cosA2cyPageURL(page int) string {
+	if page <= 1 {
+		return CosA2cyBase + CosA2cyCatPath
+	}
+	return fmt.Sprintf("%s%sindex_%d.html", CosA2cyBase, CosA2cyCatPath, page)
+}
+
+func parseA2cyPosts(html string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, re := range []*regexp.Regexp{cosA2cyOldPostRe, cosA2cyPhonePostRe} {
+		for _, m := range re.FindAllStringSubmatch(html, -1) {
+			path := strings.ReplaceAll(m[1], "&amp;", "&")
+			if seen[path] {
+				continue
+			}
+			seen[path] = true
+			out = append(out, CosA2cyBase+path)
+		}
+	}
+	return out
+}
+
+func parseA2cyImages(html string) []string {
+	start := strings.Index(html, `class="imgBox"`)
+	endMarkers := []string{`class="check-ranking"`, `<!-- 猜你喜欢 -->`}
+	if start == -1 {
+		start = strings.Index(html, `class="cy_cosCon"`)
+		endMarkers = []string{`class="cy_ranking"`, `class="cy_indexSidebar"`}
+	}
+	if start == -1 {
+		return nil
+	}
+	segment := html[start:]
+	end := len(segment)
+	for _, marker := range endMarkers {
+		if i := strings.Index(segment, marker); i != -1 && i < end {
+			end = i
+		}
+	}
+	segment = segment[:end]
+
+	var urls []string
+	for _, tag := range imgTagRe.FindAllString(segment, -1) {
+		var match []string
+		if m := cosA2cyLoadSrcRe.FindStringSubmatch(tag); m != nil {
+			match = m
+		} else if m := cosA2cyDataOrigRe.FindStringSubmatch(tag); m != nil {
+			match = m
+		} else if m := imgAttrDataSrcRe.FindStringSubmatch(tag); m != nil {
+			match = m
+		} else if m := cosA2cySrcRe.FindStringSubmatch(tag); m != nil {
+			match = m
+		}
+		if match == nil {
+			continue
+		}
+		raw := strings.TrimSpace(strings.ReplaceAll(match[1], "&amp;", "&"))
+		if raw == "" || strings.HasPrefix(raw, "data:") {
+			continue
+		}
+		if strings.HasPrefix(raw, "//") {
+			raw = "https:" + raw
+		}
+		var u string
+		switch {
+		case strings.HasPrefix(raw, "https://"):
+			u = raw
+		case strings.HasPrefix(raw, "http://"):
+			u = "https://" + strings.TrimPrefix(raw, "http://")
+		case strings.HasPrefix(raw, "/"):
+			u = CosA2cyBase + raw
+		default:
+			u = CosA2cyBase + "/" + raw
+		}
+		// 只使用 a2cy 本站图库（/d/file/）；部分旧文章外链图床已失效。
+		host := strings.ToLower(Host(u))
+		if !(host == "a2cy.com" || strings.HasSuffix(host, ".a2cy.com")) {
+			continue
+		}
+		if !strings.HasPrefix(Path(u), "/d/file/") {
+			continue
+		}
+		if !IsImageExt(strings.ToLower(ImageExt(u))) {
+			continue
+		}
+		if !containsStr(urls, u) {
+			urls = append(urls, u)
+		}
+	}
+	return urls
+}
+
+func fetchCosA2cy(ctx context.Context) (string, error) {
+	first, err := GetViaIPs(ctx, cosA2cyPageURL(1), cosA2cyPageHeaders, 15*time.Second, cosA2cyIPs)
+	if err != nil {
+		return "", err
+	}
+	listHTML := string(first.Body)
+	maxPage := regexIntMax(cosA2cyPageRe, listHTML)
+	posts := parseA2cyPosts(listHTML)
+	page := rand.IntN(maxPage) + 1
+	if page != 1 {
+		resp, err := GetViaIPs(ctx, cosA2cyPageURL(page), cosA2cyPageHeaders, 15*time.Second, cosA2cyIPs)
+		if err == nil {
+			if pp := parseA2cyPosts(string(resp.Body)); len(pp) > 0 {
+				posts = pp
+			}
+		}
+	}
+	if len(posts) == 0 {
+		return "", fmt.Errorf("a2cy 列表解析失败")
+	}
+	rand.Shuffle(len(posts), func(i, j int) { posts[i], posts[j] = posts[j], posts[i] })
+	tries := len(posts)
+	if tries > 3 {
+		tries = 3
+	}
+	reason := "文章没有解析到图片"
+	for _, postURL := range posts[:tries] {
+		post, err := GetViaIPs(ctx, postURL, cosA2cyPageHeaders, 15*time.Second, cosA2cyIPs)
+		if err != nil {
+			reason = err.Error()
+			continue
+		}
+		imgs := parseA2cyImages(string(post.Body))
+		if len(imgs) > 0 {
+			return imgs[rand.IntN(len(imgs))], nil
+		}
+		reason = "文章没有解析到图片"
+	}
+	return "", fmt.Errorf("a2cy 没有可用图片（%s）", reason)
+}
+
+// CosPickImageURL picks an image URL from the weighted sources.
 func CosPickImageURL(ctx context.Context, jkapiKey string) (string, error) {
 	var errs []string
 	for _, source := range WeightedOrder(cosWeights) {
@@ -340,6 +505,9 @@ func CosPickImageURL(ctx context.Context, jkapiKey string) (string, error) {
 		case "cosz":
 			cosCozThrottle.wait(ctx)
 			imgURL, err = fetchCosCoz(ctx)
+		case "a2cy":
+			cosA2cyThrottle.wait(ctx)
+			imgURL, err = fetchCosA2cy(ctx)
 		default:
 			imgURL, err = fetchCosJKAPI(ctx, jkapiKey)
 		}
@@ -362,13 +530,24 @@ var cosNameRe = regexp.MustCompile(`^[\w.\-]+$`)
 func CosDownload(ctx context.Context, imgURL string) (string, []byte, error) {
 	host := Host(imgURL)
 	hdr := map[string]string{"User-Agent": BotUA, "Referer": "https://jkapi.com/"}
+	isA2cy := host == "a2cy.com" || strings.HasSuffix(host, ".a2cy.com")
 	switch {
 	case strings.HasSuffix(host, "pandadiu.com"):
 		hdr = cosPDDHeaders
 	case strings.HasSuffix(host, "cosz.com"):
 		hdr = cosCozHeaders
+	case isA2cy:
+		hdr = cosA2cyImageHeaders
 	}
-	resp, err := Get(ctx, imgURL, hdr, 60*time.Second)
+	var (
+		resp *HTTPResp
+		err  error
+	)
+	if isA2cy {
+		resp, err = GetViaIPs(ctx, imgURL, hdr, 30*time.Second, cosA2cyIPs)
+	} else {
+		resp, err = Get(ctx, imgURL, hdr, 60*time.Second)
+	}
 	if err != nil {
 		return "", nil, err
 	}

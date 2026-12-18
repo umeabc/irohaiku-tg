@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -17,7 +18,7 @@ import (
 
 // User agents
 const (
-	BotUA = "irohaiku-telegram-bot/1.0 (Telegram bot; https://t.me/irohaiku_bot)"
+	BotUA     = "irohaiku-telegram-bot/1.0 (Telegram bot; https://t.me/irohaiku_bot)"
 	BrowserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
 		"(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
@@ -82,6 +83,71 @@ func Get(ctx context.Context, rawurl string, headers map[string]string, timeout 
 		}
 	}
 	return nil, fmt.Errorf("请求失败：%v", last)
+}
+
+// GetViaIPs performs GET attempts by dialing each candidate IP directly while
+// keeping the URL hostname for the Host header, TLS SNI and certificate check.
+// It is meant for hosts whose DNS answers are unreachable on this network. If
+// every IP fails it makes one last attempt through the normal resolver.
+func GetViaIPs(ctx context.Context, rawurl string, headers map[string]string, timeout time.Duration, ips []string) (*HTTPResp, error) {
+	var last error
+	for _, ip := range ips {
+		resp, err := doViaIP(ctx, rawurl, headers, ip, timeout)
+		if err == nil && resp.Status == 200 {
+			return resp, nil
+		}
+		if err != nil {
+			last = err
+		} else {
+			last = fmt.Errorf("HTTP %d", resp.Status)
+		}
+	}
+	// Final fallback: normal DNS resolution.
+	resp, err := Do(ctx, http.MethodGet, rawurl, headers, nil, timeout)
+	if err == nil && resp.Status == 200 {
+		return resp, nil
+	}
+	if err != nil {
+		last = err
+	} else {
+		last = fmt.Errorf("HTTP %d", resp.Status)
+	}
+	return nil, fmt.Errorf("请求失败：%v", last)
+}
+
+func doViaIP(ctx context.Context, rawurl string, headers map[string]string, ip string, timeout time.Duration) (*HTTPResp, error) {
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	addr := net.JoinHostPort(ip, "443")
+	tr := &http.Transport{
+		DialContext: func(dctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(dctx, network, addr)
+		},
+		ForceAttemptHTTP2: true,
+	}
+	defer tr.CloseIdleConnections()
+
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, rawurl, nil)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := (&http.Client{Transport: tr}).Do(req)
+	if err != nil {
+		if cctx.Err() != nil {
+			return nil, fmt.Errorf("请求超时")
+		}
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	return &HTTPResp{Status: resp.StatusCode, Header: resp.Header, Body: data}, nil
 }
 
 // Sleep waits for d or until ctx is done.
