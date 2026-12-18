@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/umeabc/irohaiku-tg/internal/core"
 )
 
 const mediaMaxCount = 10
@@ -29,6 +31,16 @@ func parseCountPrefix(text string) (int, string, error) {
 		return n, strings.Join(tokens[1:], " "), nil
 	}
 	return 1, text, nil
+}
+
+// parseMediaCount parses the optional count prefix for /cos and /jk.
+// Calls from the AstrBot bridge ignore any count argument and return 1 image.
+func parseMediaCount(in core.Input) (int, error) {
+	if in.Bridge {
+		return 1, nil
+	}
+	count, _, err := parseCountPrefix(in.Args)
+	return count, err
 }
 
 func allASCIIDigits(s string) bool {

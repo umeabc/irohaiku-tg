@@ -54,6 +54,7 @@ DANBOORU_API_KEY=你的APIKey
   - R18 图片会加 Telegram spoiler 遮罩
 
 - `/cos`：随机获取一张 cosplay 图片并发送（只发图片，无文字），**四来源均分权重（各 25%）**：
+  - `/cos <数量>`：可选的前置数量（1~10），如 `/cos 9`；多张时合并为一条相册发送，每张间隔 1 秒；部分失败时附文字汇总；AstrBot 桥接调用忽略数量参数，始终只返回一张
   - **JKAPI 半次元 cosplay（25%）**：[bcy_cos](https://jkapi.com/doc/bcy_cos.html)，返回 JSON 的 `content` 图片地址；优先请求 `https://d-hk-01.aaapi.top/api/bcy_cos`（该域名当前对该接口返回 404），失败回退主域名 `https://jkapi.com/api/bcy_cos`；参数名为 `apiKey`
   - **pandadiu.com（25%）**：抓取 COS 聚合分类（30 = 正片 31 + 场照 75）列表页随机页 → 随机帖子 → 帖子正文 `.con` 内随机图片；按站点建议限制抓取间隔≥1 秒；使用浏览器 UA + 3 次重试（跨境线路偶发超时）
   - **cosz.com（25%）**：通过 WordPress REST API（`/wp-json/wp/v2/posts?categories=3`，Cosplay 分类）取随机页 → 随机帖子 → 正文 `.rendered` 内的图片（过滤 `/thumb/`）；浏览器 UA + 3 次重试，抓取间隔≥1 秒
@@ -62,6 +63,7 @@ DANBOORU_API_KEY=你的APIKey
   - 图片在内存中下载并上传，不落盘；发送失败时自动降级为文档发送
 
 - `/jk`：随机抓取一张 JK 图片发送（只发图片），**双来源每次各 50% 概率**：
+  - `/jk <数量>`：可选的前置数量（1~10），如 `/jk 9`；多张时合并为一条相册发送，每张间隔 1 秒；部分失败时附文字汇总；AstrBot 桥接调用忽略数量参数，始终只返回一张
   - **cosz.com/jk**：WP REST API `/wp-json/wp/v2/posts?categories=4`（JK 分类 id=4）
   - **jk.rs**：WP REST API `/wp-json/wp/v2/posts?categories_exclude=2`（全站，排除 Anime 分类 id=2）
   - 两次请求用相同 `per_page=20`，读取 `X-WP-TotalPages` 随机页 → 随机帖子 → 正文随机图（过滤缩略图/主题资源）
@@ -115,7 +117,7 @@ ASTRBOT_BRIDGE_MAX_IMAGES=10
 - 合成事件只用于 `/danbooru`、`/ip`、`/jk`、`/cos`，不会真的向 Telegram 发消息（发送 API 被拦截并回传）
 - `/ip` 在桥接上下文（检测到 `astrbot_bridge.capture.current_capture` 活跃）时由 Pillow + NotoSansCJK 渲染成 PNG 图片回传；Telegram 直接发 `/ip` 仍为文本
 - `/danbooru` 回传图片 + 说明文字（AstrBot 默认分开发送；如需合并可配置 AstrBot 侧 `merge_image_commands`）
-- `/jk`、`/cos` 只回传一张图片，无需额外处理
+- `/jk`、`/cos` 桥接调用时忽略数量参数，始终只回传一张图片（Telegram 侧才支持 `/cos <数量>`、`/jk <数量>`）
 - 需要 Pillow 与中文字体：`.venv` 内 `Pillow==13.0.0`，系统已装 `fonts-noto-cjk`
 - AstrBot 侧部署与配置见工作区 `astrbot-bridge/README.md`
 

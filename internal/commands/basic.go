@@ -23,8 +23,8 @@ const WELCOME = "本机器人不对外，使用中任何问题请找 @irohaumegi
 	"可用命令：\n" +
 	"/danbooru - 随机发一张 Danbooru 图片\n" +
 	"/setu - 随机发一张 Pixiv 图片\n" +
-	"/cos - 随机发一张 cosplay 图片\n" +
-	"/jk - 随机发一张 JK 图片\n" +
+	"/cos - 随机发一张 cosplay 图片（/cos <数量> 1~10）\n" +
+	"/jk - 随机发一张 JK 图片（/jk <数量> 1~10）\n" +
 	"/ip - 查询 IP 地址信息\n" +
 	"/imgsearch - 以图搜图"
 

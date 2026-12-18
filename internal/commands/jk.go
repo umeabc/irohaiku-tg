@@ -2,7 +2,9 @@ package commands
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/umeabc/irohaiku-tg/internal/config"
 	"github.com/umeabc/irohaiku-tg/internal/core"
@@ -11,16 +13,41 @@ import (
 
 func jkHandler(cfg *config.Config) core.Handler {
 	return func(ctx context.Context, in core.Input) (core.Result, error) {
-		url, err := sources.JkPickImageURL(ctx)
+		// AstrBot 桥接调用不带数量参数：始终只返回一张。
+		count, err := parseMediaCount(in)
 		if err != nil {
-			slog.Error("JK: 获取失败", "err", err)
-			return core.TextResult("获取失败：" + err.Error()), nil
+			return core.TextResult(err.Error()), nil
 		}
-		name, data, err := sources.JkDownload(ctx, url)
-		if err != nil {
-			slog.Error("JK: 下载失败", "err", err)
-			return core.TextResult("获取失败：" + err.Error()), nil
+		var (
+			items    []core.Item
+			failures []string
+			sent     int
+		)
+		for i := 0; i < count; i++ {
+			if i > 0 {
+				sources.Sleep(ctx, time.Second)
+			}
+			url, err := sources.JkPickImageURL(ctx)
+			if err != nil {
+				slog.Error("JK: 获取失败", "err", err)
+				failures = append(failures, err.Error())
+				continue
+			}
+			name, data, err := sources.JkDownload(ctx, url)
+			if err != nil {
+				slog.Error("JK: 下载失败", "err", err)
+				failures = append(failures, err.Error())
+				continue
+			}
+			items = append(items, core.Item{Image: &core.Image{Name: name, Data: data}})
+			sent++
 		}
-		return core.PhotoResult(name, data, "", false), nil
+		if sent == 0 {
+			return core.TextResult("获取失败：" + firstOr(failures, "未知错误")), nil
+		}
+		if len(failures) > 0 {
+			items = append(items, core.Item{Text: fmt.Sprintf("已发送 %d 张，%d 张失败：%s", sent, len(failures), failures[0])})
+		}
+		return core.Result{Items: items, Album: sent > 1}, nil
 	}
 }

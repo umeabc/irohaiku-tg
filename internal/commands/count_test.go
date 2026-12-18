@@ -1,6 +1,10 @@
 package commands
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/umeabc/irohaiku-tg/internal/core"
+)
 
 func TestParseCountPrefix(t *testing.T) {
 	cases := []struct {
@@ -35,6 +39,39 @@ func TestParseCountPrefix(t *testing.T) {
 		}
 		if count != c.count || rest != c.rest {
 			t.Errorf("parseCountPrefix(%q) = %d, %q; want %d, %q", c.in, count, rest, c.count, c.rest)
+		}
+	}
+}
+
+func TestParseMediaCount(t *testing.T) {
+	cases := []struct {
+		name  string
+		in    core.Input
+		count int
+		bad   bool
+	}{
+		{"telegram default", core.Input{Args: ""}, 1, false},
+		{"telegram count", core.Input{Args: "9"}, 9, false},
+		{"telegram max", core.Input{Args: "10"}, 10, false},
+		{"telegram too large", core.Input{Args: "11"}, 0, true},
+		{"telegram zero", core.Input{Args: "0"}, 0, true},
+		{"bridge count ignored", core.Input{Args: "9", Bridge: true}, 1, false},
+		{"bridge invalid ignored", core.Input{Args: "11", Bridge: true}, 1, false},
+	}
+	for _, c := range cases {
+		count, err := parseMediaCount(c.in)
+		if c.bad {
+			if err == nil {
+				t.Errorf("%s: expected error", c.name)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: unexpected error %v", c.name, err)
+			continue
+		}
+		if count != c.count {
+			t.Errorf("%s: count = %d; want %d", c.name, count, c.count)
 		}
 	}
 }
