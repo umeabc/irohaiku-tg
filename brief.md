@@ -27,6 +27,7 @@
   - 去重：已获取的帖子 ID 记录在 `data/danbooru_seen.json`（最多保留最近 20000 条），“随机”抽到已记录的会自动重抽
   - 不留缓存：图片通过 curl 下载到内存后直接上传 Telegram 后丢弃，不写入磁盘
   - 视频/动图类帖子会自动跳过，重新抽取静态图片
+  - 黑名单 tag：`yaoi`、`scat`、`guro`；随机到带这些 tag 的帖子会跳过并重新抽取（`/posts/random.json` 不接受超过 2 个搜索 tag，因此为本地过滤）
   - rating 为 Questionable（q）或 Explicit（e）的图片会自动加 Telegram spoiler 遮罩
 
 ## danbooru 插件的实现说明

@@ -41,6 +41,9 @@ API_INTERVAL = 1.0  # 两次 Danbooru API 请求的最小间隔（秒）
 MAX_COUNT = 10  # 单次最多发送的张数
 SEND_INTERVAL = 1.0  # 多张图片之间的发送间隔（秒）
 
+# 黑名单 tag：随机抽到带这些 tag 的图片时跳过并重抽
+BLACKLIST_TAGS = {"yaoi", "scat", "guro"}
+
 
 class DanbooruConfig(BaseModel):
     danbooru_login: str | None = None
@@ -180,6 +183,7 @@ async def _api_get(url: str) -> Any:
 
 
 def _random_url(tags: list[str]) -> str:
+    # 注意：/posts/random.json 不接受超过 2 个搜索 tag（HTTP 422），所以黑名单在本地过滤
     params = {"tags": " ".join(tags)}
     if plugin_config.danbooru_login and plugin_config.danbooru_api_key:
         params["login"] = plugin_config.danbooru_login
@@ -200,6 +204,8 @@ async def pick_post(tags: list[str], attempts: int = 8) -> dict[str, Any]:
             image_url = data.get("large_file_url") or data.get("file_url")
             if ext not in IMAGE_EXTS or not image_url:
                 continue  # 视频/动图等非静态图片，换一张
+            if BLACKLIST_TAGS & set(str(data.get("tag_string") or "").split()):
+                continue  # 命中黑名单 tag，换一张
             pid = int(data["id"])
             if pid in _seen_set:
                 continue

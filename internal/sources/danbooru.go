@@ -27,6 +27,20 @@ const (
 	DanbooruSendInterval  = time.Second
 )
 
+// Blacklisted Danbooru tags: posts carrying these are skipped and re-drawn.
+var danbooruBlacklist = []string{"yaoi", "scat", "guro"}
+
+func danbooruIsBlacklisted(tagString string) bool {
+	for _, tag := range strings.Fields(strings.ToLower(tagString)) {
+		for _, blocked := range danbooruBlacklist {
+			if tag == blocked {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ---------------- seen store ----------------
 
 type seenStore struct {
@@ -202,6 +216,7 @@ type DanbooruPost struct {
 	FileURL         string `json:"file_url"`
 	Rating          string `json:"rating"`
 	TagStringArtist string `json:"tag_string_artist"`
+	TagString       string `json:"tag_string"`
 	Source          string `json:"source"`
 }
 
@@ -230,6 +245,8 @@ func danbooruRandomURL(tags []string, login, apiKey string) string {
 
 // PickDanbooruPost picks a random unseen static-image post.
 func PickDanbooruPost(ctx context.Context, tags []string, login, apiKey string) (DanbooruPost, error) {
+	// NOTE: /posts/random.json rejects more than 2 search tags (HTTP 422), so the
+	// blacklist is applied locally after each random draw instead of via -tag.
 	rawurl := danbooruRandomURL(tags, login, apiKey)
 	for attempt := 0; attempt < 8; attempt++ {
 		body, err := danbooruAPIGet(ctx, rawurl)
@@ -250,6 +267,9 @@ func PickDanbooruPost(ctx context.Context, tags []string, login, apiKey string) 
 		ext := strings.ToLower(post.FileExt)
 		if !IsImageExt(ext) || (post.LargeFileURL == "" && post.FileURL == "") {
 			continue
+		}
+		if danbooruIsBlacklisted(post.TagString) {
+			continue // 命中黑名单 tag，换一张
 		}
 		if danbooruSeen.has(post.ID) {
 			continue

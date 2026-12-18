@@ -36,6 +36,26 @@ func TestNormalizeSource(t *testing.T) {
 	}
 }
 
+func TestDanbooruBlacklist(t *testing.T) {
+	blocked := []string{
+		"1girl solo yaoi",
+		"scat",
+		"1girl guro highres",
+		"YAOI",
+	}
+	for _, s := range blocked {
+		if !danbooruIsBlacklisted(s) {
+			t.Errorf("expected blacklisted: %q", s)
+		}
+	}
+	allowed := []string{"", "1girl rating:safe", "guromanga", "yaoilover", "scatter"}
+	for _, s := range allowed {
+		if danbooruIsBlacklisted(s) {
+			t.Errorf("expected allowed: %q", s)
+		}
+	}
+}
+
 func TestParseSetuArgs(t *testing.T) {
 	r18, ai, tags, err := ParseSetuArgs("r18=2 aiType=0 foo bar")
 	if err != nil || r18 != 2 || ai != 0 || len(tags) != 2 {
