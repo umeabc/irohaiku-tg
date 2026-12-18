@@ -154,10 +154,16 @@ func (t *Bot) sendResult(c tele.Context, res core.Result, in core.Input) {
 	if res.Album {
 		album := make(tele.Album, 0)
 		var rest []core.Item
+		var docs []core.Item
 		for _, item := range res.Items {
 			if item.Image != nil {
+				data, ok := prepareTelegramPhoto(item.Image.Data)
+				if !ok {
+					docs = append(docs, item)
+					continue
+				}
 				album = append(album, &tele.Photo{
-					File:       tele.FromReader(bytes.NewReader(item.Image.Data)),
+					File:       tele.FromReader(bytes.NewReader(data)),
 					Caption:    item.Text,
 					HasSpoiler: item.Spoiler,
 				})
@@ -168,6 +174,9 @@ func (t *Bot) sendResult(c tele.Context, res core.Result, in core.Input) {
 		if len(album) >= 2 {
 			opts := &tele.SendOptions{ThreadID: in.ThreadID}
 			if err := c.SendAlbum(album, opts); err == nil {
+				for _, item := range docs {
+					t.sendDocumentItem(c, item, in)
+				}
 				for _, item := range rest {
 					t.sendItem(c, item, in)
 				}
@@ -179,6 +188,18 @@ func (t *Bot) sendResult(c tele.Context, res core.Result, in core.Input) {
 	}
 	for _, item := range res.Items {
 		t.sendItem(c, item, in)
+	}
+}
+
+func (t *Bot) sendDocumentItem(c tele.Context, item core.Item, in core.Input) {
+	opts := &tele.SendOptions{ThreadID: in.ThreadID}
+	doc := &tele.Document{
+		File:     tele.FromReader(bytes.NewReader(item.Image.Data)),
+		Caption:  item.Text,
+		FileName: item.Image.Name,
+	}
+	if err := c.Send(doc, opts); err != nil {
+		slog.Error("Telegram: 发送文档失败", "err", err)
 	}
 }
 

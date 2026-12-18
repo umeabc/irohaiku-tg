@@ -2,7 +2,7 @@
 
 用法：
   /setu                        默认：r18=0（非 R18）、aiType=1（非 AI）
-  /setu <数量> [r18] [标签...]  可选的前置数量（1~10），如 /setu 5 r18
+  /setu <数量> [r18] [标签...]  可选的前置数量（1~9），如 /setu 5 r18
   /setu r18                    带 r18 参数即启用 R18（等价于 r18=1）
   /setu <标签...>              自定义标签（最多 3 个条件，AND；单个条件可用 | 表示 OR）
   /setu r18=1                  r18 也可显式设为 0/1/2（或 false/true）
@@ -44,7 +44,7 @@ MAX_ATTEMPTS = 4
 DEFAULT_R18 = 0
 DEFAULT_AI_TYPE = 1
 IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif"}
-MAX_COUNT = 10
+MAX_COUNT = 9
 SEND_INTERVAL = 1.0
 
 

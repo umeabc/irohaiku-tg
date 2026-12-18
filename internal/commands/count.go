@@ -8,9 +8,12 @@ import (
 	"github.com/umeabc/irohaiku-tg/internal/core"
 )
 
-const mediaMaxCount = 10
+// mediaMaxCount is the maximum count for /setu, /saoji, /cos and /jk.
+// Telegram albums are capped at 9 here because the 10th item was hitting
+// Telegram photo dimension errors in practice.
+const mediaMaxCount = 9
 
-// parseCountPrefix parses an optional leading count for /setu and /saoji:
+// parseCountPrefix parses an optional leading count for /setu, /saoji, /cos and /jk:
 //
 //	"/setu 5 r18" -> 5, "r18"
 //	"/setu r18"   -> 1, "r18"

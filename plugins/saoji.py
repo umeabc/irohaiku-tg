@@ -1,7 +1,7 @@
 """CoserLab / MissKON / Girl Atlas / Danryoku 随机图插件（隐藏命令）
 
 用法：
-  /saoji <数量>    发送多张（1~10），如 /saoji 5；图片始终带 spoiler
+  /saoji <数量>    发送多张（1~9），如 /saoji 5；图片始终带 spoiler
 
 来源与权重（每次随机）：
   - CoserLab（50%）：coserlab.io 的 WordPress REST API 随机页 → 随机文章 → 正文随机图片
@@ -106,7 +106,7 @@ COSERLAB_IMAGE_HEADERS = {
     "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
 }
 IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif"}
-MAX_COUNT = 10
+MAX_COUNT = 9
 SEND_INTERVAL = 1.0
 
 

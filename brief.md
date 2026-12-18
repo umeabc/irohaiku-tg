@@ -44,7 +44,7 @@ DANBOORU_API_KEY=你的APIKey
 - `/setu`：从 [Lolicon API v2](https://api.lolicon.app/setu/v2) 随机获取一张 Pixiv 图片并发送（一条消息）
   - 默认：`r18=0`（非 R18）、`aiType=1`（非 AI 作品）
   - `/setu r18 [标签...]`：加上 `r18` 参数即获取 R18 作品（等价于 `r18=1`）
-  - `/setu <数量> [r18] [标签...]`：可选的前置数量（1~10），如 `/setu 5`、`/setu 5 r18`（每张间隔 1 秒，逐张发送）
+  - `/setu <数量> [r18] [标签...]`：可选的前置数量（1~9），如 `/setu 5`、`/setu 5 r18`（每张间隔 1 秒，逐张发送）
   - 消息内容：图片 + PID（跳转 `https://www.pixiv.net/artworks/<PID>`）+ 作者 UID（跳转 `https://www.pixiv.net/users/<UID>`）+ `#tag` 列表（空格分隔）
   - `/setu <标签...>`：按标签筛选（最多 3 个条件，AND；单个条件内可用 `|` 表示 OR），如 `/setu ブルーアーカイブ`
   - `/setu r18=1` / `/setu aiType=2`：也可显式覆盖默认值（r18 取 0/1/2 或 false/true；aiType 取 0/1/2，0 未知、1 非 AI、2 AI），例如 `/setu r18=1 aiType=2 <标签...>`
@@ -54,7 +54,7 @@ DANBOORU_API_KEY=你的APIKey
   - R18 图片会加 Telegram spoiler 遮罩
 
 - `/cos`：随机获取一张 cosplay 图片并发送（只发图片，无文字），**四来源均分权重（各 25%）**：
-  - `/cos <数量>`：可选的前置数量（1~10），如 `/cos 9`；多张时合并为一条相册发送，每张间隔 1 秒；部分失败时附文字汇总；AstrBot 桥接调用忽略数量参数，始终只返回一张
+  - `/cos <数量>`：可选的前置数量（1~9），如 `/cos 9`；多张时合并为一条相册发送，每张间隔 1 秒；部分失败时附文字汇总；AstrBot 桥接调用忽略数量参数，始终只返回一张；相册发送前会自动修正超过 Telegram 图片尺寸限制的图片（缩放/补边，无法修正的以文档发送）
   - **JKAPI 半次元 cosplay（25%）**：[bcy_cos](https://jkapi.com/doc/bcy_cos.html)，返回 JSON 的 `content` 图片地址；优先请求 `https://d-hk-01.aaapi.top/api/bcy_cos`（该域名当前对该接口返回 404），失败回退主域名 `https://jkapi.com/api/bcy_cos`；参数名为 `apiKey`
   - **pandadiu.com（25%）**：抓取 COS 聚合分类（30 = 正片 31 + 场照 75）列表页随机页 → 随机帖子 → 帖子正文 `.con` 内随机图片；按站点建议限制抓取间隔≥1 秒；使用浏览器 UA + 3 次重试（跨境线路偶发超时）
   - **cosz.com（25%）**：通过 WordPress REST API（`/wp-json/wp/v2/posts?categories=3`，Cosplay 分类）取随机页 → 随机帖子 → 正文 `.rendered` 内的图片（过滤 `/thumb/`）；浏览器 UA + 3 次重试，抓取间隔≥1 秒
@@ -63,14 +63,14 @@ DANBOORU_API_KEY=你的APIKey
   - 图片在内存中下载并上传，不落盘；发送失败时自动降级为文档发送
 
 - `/jk`：随机抓取一张 JK 图片发送（只发图片），**双来源每次各 50% 概率**：
-  - `/jk <数量>`：可选的前置数量（1~10），如 `/jk 9`；多张时合并为一条相册发送，每张间隔 1 秒；部分失败时附文字汇总；AstrBot 桥接调用忽略数量参数，始终只返回一张
+  - `/jk <数量>`：可选的前置数量（1~9），如 `/jk 9`；多张时合并为一条相册发送，每张间隔 1 秒；部分失败时附文字汇总；AstrBot 桥接调用忽略数量参数，始终只返回一张；相册发送前同样会修正超限图片
   - **cosz.com/jk**：WP REST API `/wp-json/wp/v2/posts?categories=4`（JK 分类 id=4）
   - **jk.rs**：WP REST API `/wp-json/wp/v2/posts?categories_exclude=2`（全站，排除 Anime 分类 id=2）
   - 两次请求用相同 `per_page=20`，读取 `X-WP-TotalPages` 随机页 → 随机帖子 → 正文随机图（过滤缩略图/主题资源）
   - 首选来源失败时自动用另一来源兜底；浏览器 UA + 3 次重试 + 抓取间隔 ≥ 1 秒；图片仅内存处理，不落盘
 
 - `/saoji`（隐藏命令，不在菜单和帮助中展示）：随机发送一张图片（图片始终带 Telegram spoiler 遮罩），**四来源每次按权重随机**：
-  - `/saoji <数量>`：可选的前置数量（1~10），如 `/saoji 5`；多张时合成一条相册（media group）发送，图片仍带 spoiler
+  - `/saoji <数量>`：可选的前置数量（1~9），如 `/saoji 5`；多张时合成一条相册（media group）发送，图片仍带 spoiler
   - **CoserLab**（50%）：通过 `coserlab.io` 的 WordPress REST API（`/wp-json/wp/v2/posts?per_page=20&_fields=id,link,content`）取随机页 → 随机文章 → 正文 `content.rendered` 内随机图片（`src` / `data-src`，限 `nian.nz` / `coserlab.io` 宿主且路径含 `/wp-content/`）
   - **MissKON**（30%）：通过 `misskon.com` 的 WordPress REST API（`/wp-json/wp/v2/posts?per_page=20&_fields=id,link,content`）取随机页 → 随机文章 → 正文 `content.rendered` 内随机图片（`data-src` / `src`，宿主支持 misskon.com / mrcong.com / bp.blogspot.com）
   - **Girl Atlas**（10%）：抓取 `www.girl-atlas.com/daily-updates` 的相册列表 → 随机相册 → 页内随机一张大图（`!lrg`）
