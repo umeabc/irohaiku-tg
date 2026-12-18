@@ -105,7 +105,7 @@ func TestFetchSetuPostSendsJSONBody(t *testing.T) {
 }
 
 func TestSaojiWeights(t *testing.T) {
-	if len(saojiWeights) != 2 {
+	if len(saojiWeights) != 3 {
 		t.Fatalf("unexpected source count: %v", saojiWeights)
 	}
 	names := map[string]float64{}
@@ -115,19 +115,19 @@ func TestSaojiWeights(t *testing.T) {
 	if _, ok := names["pixibb"]; ok {
 		t.Error("pixibb should no longer be a /saoji source")
 	}
-	if names["danryoku"] != 0.75 || names["girlatlas"] != 0.25 {
+	if names["misskon"] != 0.50 || names["danryoku"] != 0.25 || names["girlatlas"] != 0.25 {
 		t.Errorf("unexpected weights: %v", names)
 	}
 	counts := map[string]int{}
 	for i := 0; i < 4000; i++ {
 		order := WeightedOrder(saojiWeights)
-		if len(order) != 2 {
+		if len(order) != 3 {
 			t.Fatalf("unexpected order: %v", order)
 		}
 		counts[order[0]]++
 	}
-	if counts["danryoku"] < 2700 || counts["danryoku"] > 3300 {
-		t.Errorf("danryoku primary count out of range: %d", counts["danryoku"])
+	if counts["misskon"] < 1700 || counts["misskon"] > 2300 {
+		t.Errorf("misskon primary count out of range: %d", counts["misskon"])
 	}
 }
 
@@ -154,6 +154,17 @@ func TestAtlasParsers(t *testing.T) {
 	body := `<img data-src="/static/albums/2026/12/x/000-a.jpg!sml"><img data-src="/static/albums/2026/12/x/001-b.jpg!lrg">`
 	imgs := parseAtlasImages(body)
 	if len(imgs) != 2 || !strings.HasSuffix(imgs[0], "!lrg") || !strings.HasSuffix(imgs[1], "!lrg") {
+		t.Errorf("unexpected images: %v", imgs)
+	}
+}
+
+func TestMisskonParsers(t *testing.T) {
+	body := `<img src="https://kul.misskon.com/uploads/2026/12/a.webp">` +
+		`<img src="https://misskon.com/media/2026/12/b.jpg">` +
+		`<img src="https://misskon.com/img/logo.png">` +
+		`<img src="https://other.com/uploads/y.jpg">`
+	imgs := parseMisskonImages(body)
+	if len(imgs) != 2 || !strings.Contains(imgs[0], "kul.misskon.com") || !strings.Contains(imgs[1], "misskon.com/media") {
 		t.Errorf("unexpected images: %v", imgs)
 	}
 }

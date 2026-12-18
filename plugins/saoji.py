@@ -1,11 +1,12 @@
-"""Girl Atlas / Danryoku 随机图插件（隐藏命令）
+"""MissKON / Girl Atlas / Danryoku 随机图插件（隐藏命令）
 
 用法：
   /saoji    随机发送一张图片（图片始终带 spoiler）
 
 来源与权重（每次随机）：
+  - MissKON（50%）：misskon.com 的 WordPress REST API 随机页 → 随机文章 → 正文随机图片
   - Girl Atlas（25%）：www.girl-atlas.com/daily-updates 随机相册 → 页内随机一张大图
-  - Danryoku（75%）：danryoku.com 的 cosplay / japan / china / korea / taiwan 分类
+  - Danryoku（25%）：danryoku.com 的 cosplay / japan / china / korea / taiwan 分类
     随机分类 → 随机页 → 随机文章 → 正文随机一张图
 
 实现要点：
@@ -19,7 +20,7 @@ import asyncio
 import random
 import re
 import time
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 import httpx
 from nonebot import on_command
@@ -31,6 +32,9 @@ from nonebot.log import logger
 GIRLATLAS_BASE = "https://www.girl-atlas.com"
 GIRLATLAS_LIST_URL = GIRLATLAS_BASE + "/daily-updates"
 DANRYOKU_BASE = "https://danryoku.com"
+MISSKON_BASE = "https://misskon.com"
+MISSKON_POSTS_URL = MISSKON_BASE + "/wp-json/wp/v2/posts"
+MISSKON_PER_PAGE = 20
 DANRYOKU_CATEGORY_PATHS = [
     "/category/cosplay/",
     "/category/country/japan/",
@@ -39,10 +43,11 @@ DANRYOKU_CATEGORY_PATHS = [
     "/category/country/taiwan/",
 ]
 
-# 来源权重（总和为 1）：Danryoku 75%，Girl Atlas 25%
+# 来源权重（总和为 1）：MissKON 50%，Girl Atlas 25%，Danryoku 25%
 SOURCE_WEIGHTS: tuple[tuple[str, float], ...] = (
     ("girlatlas", 0.25),
-    ("danryoku", 0.75),
+    ("danryoku", 0.25),
+    ("misskon", 0.50),
 )
 
 BROWSER_UA = (
@@ -70,6 +75,17 @@ DANRYOKU_PAGE_HEADERS = {
 DANRYOKU_IMAGE_HEADERS = {
     "User-Agent": BROWSER_UA,
     "Referer": DANRYOKU_BASE + "/",
+    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+}
+MISSKON_PAGE_HEADERS = {
+    "User-Agent": BROWSER_UA,
+    "Referer": MISSKON_BASE + "/",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+MISSKON_IMAGE_HEADERS = {
+    "User-Agent": BROWSER_UA,
+    "Referer": MISSKON_BASE + "/",
     "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
 }
 IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif"}
@@ -277,6 +293,82 @@ async def pick_danryoku_url(client: httpx.AsyncClient) -> str:
     raise RuntimeError(f"没有找到可用的图片（{reason}）")
 
 
+# ---------------- MissKON ----------------
+def _misskon_host_ok(host: str, path: str) -> bool:
+    host = (host or "").lower()
+    path = (path or "").lower()
+    if host == "misskon.com" or host.endswith(".misskon.com") or host == "mrcong.com" or host.endswith(".mrcong.com"):
+        return "/uploads/" in path or "/images/" in path or "/media/" in path
+    return host.endswith(".bp.blogspot.com")
+
+
+def parse_misskon_images(html: str) -> list[str]:
+    """提取文章正文（content.rendered）中的图片地址。"""
+    urls: list[str] = []
+    for tag in re.findall(r"<img[^>]*>", html, re.I):
+        match = (
+            re.search(r'data-lazy-src="([^"]+)"', tag)
+            or re.search(r'data-src="([^"]+)"', tag)
+            or re.search(r'src="(https://[^"]+)"', tag)
+        )
+        if not match:
+            continue
+        url = match.group(1).replace("&amp;", "&").strip()
+        if not url.startswith("https://"):
+            continue
+        parsed = urlparse(url)
+        if not _misskon_host_ok(parsed.hostname or "", parsed.path):
+            continue
+        ext = (parsed.path.rsplit(".", 1)[-1] if "." in parsed.path else "").lower()
+        if ext not in IMAGE_EXTS:
+            continue
+        if url not in urls:
+            urls.append(url)
+    return urls
+
+
+async def pick_misskon_url(client: httpx.AsyncClient) -> str:
+    """MissKON：WP REST 随机页 → 随机文章 → 正文随机一张图。"""
+    base = {
+        "per_page": str(MISSKON_PER_PAGE),
+        "page": "1",
+        "_fields": "id,link,content",
+    }
+    first = await _get(
+        client,
+        f"{MISSKON_POSTS_URL}?{urlencode(base)}",
+        headers=MISSKON_PAGE_HEADERS,
+        timeout=PAGE_TIMEOUT,
+    )
+    try:
+        total_pages = max(1, int(first.headers.get("x-wp-totalpages") or 1))
+    except ValueError:
+        total_pages = 1
+    page = random.randint(1, total_pages)
+    if page == 1:
+        resp = first
+    else:
+        resp = await _get(
+            client,
+            f"{MISSKON_POSTS_URL}?{urlencode({**base, 'page': str(page)})}",
+            headers=MISSKON_PAGE_HEADERS,
+            timeout=PAGE_TIMEOUT,
+        )
+    try:
+        posts = resp.json()
+    except ValueError:
+        raise RuntimeError("misskon 返回非 JSON") from None
+    if not isinstance(posts, list) or not posts:
+        raise RuntimeError("misskon 列表为空")
+    with_images = [
+        p for p in posts if isinstance(p, dict) and parse_misskon_images((p.get("content") or {}).get("rendered") or "")
+    ]
+    if not with_images:
+        raise RuntimeError("misskon 帖子没有解析到正文图片")
+    chosen = random.choice(with_images)
+    return random.choice(parse_misskon_images((chosen.get("content") or {}).get("rendered") or ""))
+
+
 # ---------------- 获取与下载 ----------------
 async def fetch_image_url() -> str:
     """按权重随机选来源，返回一张图片地址；失败时用另一个来源兜底。"""
@@ -296,6 +388,8 @@ async def fetch_image_url() -> str:
                 ) as client:
                     if source == "girlatlas":
                         return await pick_girlatlas_url(client)
+                    if source == "misskon":
+                        return await pick_misskon_url(client)
                     return await pick_danryoku_url(client)
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"Saoji: 来源 {source} 获取失败: {e}")
@@ -307,6 +401,8 @@ def _image_headers(url: str) -> dict[str, str]:
     host = urlparse(url).hostname or ""
     if host.endswith("danryoku.com"):
         return DANRYOKU_IMAGE_HEADERS
+    if host.endswith(("misskon.com", "mrcong.com", "blogspot.com")):
+        return MISSKON_IMAGE_HEADERS
     return GIRLATLAS_IMAGE_HEADERS
 
 

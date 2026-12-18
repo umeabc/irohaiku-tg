@@ -14,7 +14,7 @@ irohaiku_bot：Telegram 图片 / 查询机器人，使用 **Go + telebot v4** �
 | `/jk` | JK 随机图 |
 | `/ip` | IP 地址信息查询 |
 | `/imgsearch` | 以图搜图 |
-| `/saoji` | 隐藏命令：Girl Atlas / Danryoku 随机图（spoiler） |
+| `/saoji` | 隐藏命令：MissKON / Girl Atlas / Danryoku 随机图（spoiler） |
 
 隐藏命令：`/help`、`/ping`、`/echo`、`/saoji`，不在 Telegram 菜单中展示。
 
