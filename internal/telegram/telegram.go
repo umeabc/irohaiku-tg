@@ -151,38 +151,68 @@ func (t *Bot) run(c tele.Context, in core.Input) {
 }
 
 func (t *Bot) sendResult(c tele.Context, res core.Result, in core.Input) {
-	for _, item := range res.Items {
-		opts := &tele.SendOptions{ThreadID: in.ThreadID}
-		if item.HTML {
-			opts.ParseMode = tele.ModeHTML
-		}
-		if item.Image != nil {
-			photo := &tele.Photo{
-				File:       tele.FromReader(bytes.NewReader(item.Image.Data)),
-				Caption:    item.Text,
-				HasSpoiler: item.Spoiler,
-			}
-			if err := c.Send(photo, opts); err == nil {
-				continue
+	if res.Album {
+		album := make(tele.Album, 0)
+		var rest []core.Item
+		for _, item := range res.Items {
+			if item.Image != nil {
+				album = append(album, &tele.Photo{
+					File:       tele.FromReader(bytes.NewReader(item.Image.Data)),
+					Caption:    item.Text,
+					HasSpoiler: item.Spoiler,
+				})
 			} else {
-				slog.Warn("Telegram: 发送图片失败，改用文档发送", "err", err)
+				rest = append(rest, item)
 			}
-			doc := &tele.Document{
-				File:     tele.FromReader(bytes.NewReader(item.Image.Data)),
-				Caption:  item.Text,
-				FileName: item.Image.Name,
+		}
+		if len(album) >= 2 {
+			opts := &tele.SendOptions{ThreadID: in.ThreadID}
+			if err := c.SendAlbum(album, opts); err == nil {
+				for _, item := range rest {
+					t.sendItem(c, item, in)
+				}
+				return
+			} else {
+				slog.Warn("Telegram: 发送相册失败，改为逐条发送", "err", err)
 			}
-			if err := c.Send(doc, opts); err != nil {
-				slog.Error("Telegram: 发送文档也失败", "err", err)
-			}
-			continue
 		}
-		if item.Text == "" {
-			continue
+	}
+	for _, item := range res.Items {
+		t.sendItem(c, item, in)
+	}
+}
+
+func (t *Bot) sendItem(c tele.Context, item core.Item, in core.Input) {
+	opts := &tele.SendOptions{ThreadID: in.ThreadID}
+	if item.HTML {
+		opts.ParseMode = tele.ModeHTML
+	}
+	if item.Image != nil {
+		photo := &tele.Photo{
+			File:       tele.FromReader(bytes.NewReader(item.Image.Data)),
+			Caption:    item.Text,
+			HasSpoiler: item.Spoiler,
 		}
-		if err := c.Send(item.Text, opts); err != nil {
-			slog.Error("Telegram: 发送文本失败", "err", err)
+		if err := c.Send(photo, opts); err == nil {
+			return
+		} else {
+			slog.Warn("Telegram: 发送图片失败，改用文档发送", "err", err)
 		}
+		doc := &tele.Document{
+			File:     tele.FromReader(bytes.NewReader(item.Image.Data)),
+			Caption:  item.Text,
+			FileName: item.Image.Name,
+		}
+		if err := c.Send(doc, opts); err != nil {
+			slog.Error("Telegram: 发送文档也失败", "err", err)
+		}
+		return
+	}
+	if item.Text == "" {
+		return
+	}
+	if err := c.Send(item.Text, opts); err != nil {
+		slog.Error("Telegram: 发送文本失败", "err", err)
 	}
 }
 

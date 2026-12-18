@@ -1,7 +1,7 @@
 """MissKON / Girl Atlas / Danryoku 随机图插件（隐藏命令）
 
 用法：
-  /saoji    随机发送一张图片（图片始终带 spoiler）
+  /saoji <数量>    发送多张（1~10），如 /saoji 5；图片始终带 spoiler
 
 来源与权重（每次随机）：
   - MissKON（50%）：misskon.com 的 WordPress REST API 随机页 → 随机文章 → 正文随机图片
@@ -28,6 +28,7 @@ from nonebot.adapters.telegram import Bot
 from nonebot.adapters.telegram.event import MessageEvent
 from nonebot.adapters.telegram.exception import ActionFailed
 from nonebot.log import logger
+from nonebot.params import CommandArg
 
 GIRLATLAS_BASE = "https://www.girl-atlas.com"
 GIRLATLAS_LIST_URL = GIRLATLAS_BASE + "/daily-updates"
@@ -89,6 +90,21 @@ MISSKON_IMAGE_HEADERS = {
     "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
 }
 IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif"}
+MAX_COUNT = 10
+SEND_INTERVAL = 1.0
+
+
+def parse_count(text: str) -> int:
+    """解析可选的前置数量参数：/saoji 5 -> 5。"""
+    tokens = text.split()
+    if tokens and tokens[0].startswith("@"):
+        tokens = tokens[1:]
+    if tokens and tokens[0].isdigit():
+        count = int(tokens[0])
+        if count < 1 or count > MAX_COUNT:
+            raise ValueError(f"数量需要在 1 到 {MAX_COUNT} 之间")
+        return count
+    return 1
 
 ATTEMPTS = 3
 PAGE_TIMEOUT = httpx.Timeout(25.0, connect=6.0)
@@ -430,33 +446,54 @@ saoji_cmd = on_command("saoji", priority=5, block=True)
 
 
 @saoji_cmd.handle()
-async def handle_saoji(bot: Bot, event: MessageEvent):
+async def handle_saoji(
+    bot: Bot,
+    event: MessageEvent,
+    args: Message = CommandArg(),
+):
     try:
-        image_url = await fetch_image_url()
-        filename, data = await download_image(image_url)
-    except Exception as e:  # noqa: BLE001
-        logger.error(f"Saoji: 获取失败: {e}")
-        await saoji_cmd.finish(f"获取失败：{e}")
+        count = parse_count(args.extract_plain_text())
+    except ValueError as e:
+        await saoji_cmd.finish(str(e))
 
+    sent = 0
+    failures: list[str] = []
     thread_id = getattr(event, "message_thread_id", None)
     chat_id = event.chat.id
-    try:
-        await bot.send_photo(
-            chat_id=chat_id,
-            photo=(filename, data),
-            has_spoiler=True,
-            message_thread_id=thread_id,
-        )
-    except ActionFailed:
+    for i in range(count):
+        if i:
+            await asyncio.sleep(SEND_INTERVAL)
         try:
-            await bot.send_document(
+            image_url = await fetch_image_url()
+            filename, data = await download_image(image_url)
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"Saoji: 获取失败: {e}")
+            failures.append(str(e))
+            continue
+        try:
+            await bot.send_photo(
                 chat_id=chat_id,
-                document=(filename, data),
+                photo=(filename, data),
+                has_spoiler=True,
                 message_thread_id=thread_id,
             )
+            sent += 1
+        except ActionFailed:
+            try:
+                await bot.send_document(
+                    chat_id=chat_id,
+                    document=(filename, data),
+                    message_thread_id=thread_id,
+                )
+                sent += 1
+            except Exception as e:  # noqa: BLE001
+                logger.error(f"Saoji: 发送失败: {e}")
+                failures.append(str(e))
         except Exception as e:  # noqa: BLE001
             logger.error(f"Saoji: 发送失败: {e}")
-            await saoji_cmd.finish(f"发送失败：{e}")
-    except Exception as e:  # noqa: BLE001
-        logger.error(f"Saoji: 发送失败: {e}")
-        await saoji_cmd.finish(f"发送失败：{e}")
+            failures.append(str(e))
+
+    if sent == 0:
+        await saoji_cmd.finish(f"获取失败：{failures[0] if failures else '未知错误'}")
+    if failures:
+        await saoji_cmd.finish(f"已发送 {sent} 张，{len(failures)} 张失败：{failures[0]}")

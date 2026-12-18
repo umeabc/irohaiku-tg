@@ -41,6 +41,7 @@ func TestDanbooruBlacklist(t *testing.T) {
 		"1girl solo yaoi",
 		"scat",
 		"1girl guro highres",
+		"1girl furry",
 		"YAOI",
 	}
 	for _, s := range blocked {
@@ -48,7 +49,7 @@ func TestDanbooruBlacklist(t *testing.T) {
 			t.Errorf("expected blacklisted: %q", s)
 		}
 	}
-	allowed := []string{"", "1girl rating:safe", "guromanga", "yaoilover", "scatter"}
+	allowed := []string{"", "1girl rating:safe", "guromanga", "yaoilover", "scatter", "furryart"}
 	for _, s := range allowed {
 		if danbooruIsBlacklisted(s) {
 			t.Errorf("expected allowed: %q", s)

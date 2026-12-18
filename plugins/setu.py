@@ -2,6 +2,7 @@
 
 用法：
   /setu                        默认：r18=0（非 R18）、aiType=1（非 AI）
+  /setu <数量> [r18] [标签...]  可选的前置数量（1~10），如 /setu 5 r18
   /setu r18                    带 r18 参数即启用 R18（等价于 r18=1）
   /setu <标签...>              自定义标签（最多 3 个条件，AND；单个条件可用 | 表示 OR）
   /setu r18=1                  r18 也可显式设为 0/1/2（或 false/true）
@@ -43,6 +44,23 @@ MAX_ATTEMPTS = 4
 DEFAULT_R18 = 0
 DEFAULT_AI_TYPE = 1
 IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif"}
+MAX_COUNT = 10
+SEND_INTERVAL = 1.0
+
+
+def parse_count(text: str) -> tuple[int, str]:
+    """解析可选的前置数量参数：/setu 5 r18 -> (5, "r18")。"""
+    tokens = text.split()
+    if tokens and tokens[0].startswith("@"):
+        tokens = tokens[1:]
+    if not tokens:
+        return 1, ""
+    if tokens[0].isdigit():
+        count = int(tokens[0])
+        if count < 1 or count > MAX_COUNT:
+            raise ValueError(f"数量需要在 1 到 {MAX_COUNT} 之间")
+        return count, " ".join(tokens[1:])
+    return 1, text
 
 
 def parse_args(text: str) -> tuple[int, int, list[str]]:
@@ -141,16 +159,17 @@ async def fetch_post(r18: int, ai_type: int, tags: list[str]) -> dict[str, Any]:
 
 
 def _mirror_candidates(url: str) -> list[str]:
-    """优先使用 i.pixiv.nl 镜像（i.pixiv.re 冷缓存时很慢），失败回退原地址。
-
-    i.pixiv.cat 实测返回 HTTP 500，不使用。
-    """
+    """直连 i.pximg.net（带 pixiv Referer）最快；镜像 i.pixiv.nl/re/cat 作为兜底。"""
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
-    if host.endswith(("pixiv.re", "pixiv.nl", "pixiv.cat")):
-        alt = parsed._replace(netloc="i.pixiv.nl").geturl()
-        return [alt] if alt == url else [alt, url]
-    return [url]
+    candidates: list[str] = []
+    if host.endswith(("pixiv.re", "pixiv.nl", "pixiv.cat", "pximg.net")):
+        for h in ("i.pximg.net", "i.pixiv.nl", "i.pixiv.re", "i.pixiv.cat"):
+            alt = parsed._replace(netloc=h).geturl()
+            if alt != url and alt not in candidates:
+                candidates.append(alt)
+    candidates.append(url)
+    return candidates
 
 
 async def download_image(post: dict[str, Any]) -> tuple[str, bytes]:
@@ -272,20 +291,32 @@ async def handle_setu(
     args: Message = CommandArg(),
 ):
     try:
-        r18, ai_type, tags = parse_args(args.extract_plain_text())
+        count, rest = parse_count(args.extract_plain_text())
+        r18, ai_type, tags = parse_args(rest)
     except ValueError as e:
         await setu_cmd.finish(str(e))
 
-    try:
-        post = await fetch_post(r18, ai_type, tags)
-        filename, data = await download_image(post)
-        caption = build_caption(post)
-    except Exception as e:  # noqa: BLE001
-        logger.error(f"Setu: 获取失败 r18={r18} aiType={ai_type} tags={tags}: {e}")
-        await setu_cmd.finish(f"获取失败：{e}")
+    sent = 0
+    failures: list[str] = []
+    for i in range(count):
+        if i:
+            await asyncio.sleep(SEND_INTERVAL)
+        try:
+            post = await fetch_post(r18, ai_type, tags)
+            filename, data = await download_image(post)
+            caption = build_caption(post)
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"Setu: 获取失败 r18={r18} aiType={ai_type} tags={tags}: {e}")
+            failures.append(str(e))
+            continue
+        try:
+            await send_image(bot, event, filename, data, caption, bool(post.get("r18")))
+            sent += 1
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"Setu: 发送失败 pid={post.get('pid')}: {e}")
+            failures.append(str(e))
 
-    try:
-        await send_image(bot, event, filename, data, caption, bool(post.get("r18")))
-    except Exception as e:  # noqa: BLE001
-        logger.error(f"Setu: 发送失败 pid={post.get('pid')}: {e}")
-        await setu_cmd.finish(f"发送失败：{e}")
+    if sent == 0:
+        await setu_cmd.finish(f"获取失败：{failures[0] if failures else '未知错误'}")
+    if failures:
+        await setu_cmd.finish(f"已发送 {sent} 张，{len(failures)} 张失败：{failures[0]}")

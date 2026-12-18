@@ -27,7 +27,7 @@
   - 去重：已获取的帖子 ID 记录在 `data/danbooru_seen.json`（最多保留最近 20000 条），“随机”抽到已记录的会自动重抽
   - 不留缓存：图片通过 curl 下载到内存后直接上传 Telegram 后丢弃，不写入磁盘
   - 视频/动图类帖子会自动跳过，重新抽取静态图片
-  - 黑名单 tag：`yaoi`、`scat`、`guro`；随机到带这些 tag 的帖子会跳过并重新抽取（`/posts/random.json` 不接受超过 2 个搜索 tag，因此为本地过滤）
+  - 黑名单 tag：`yaoi`、`scat`、`guro`、`furry`；随机到带这些 tag 的帖子会跳过并重新抽取（`/posts/random.json` 不接受超过 2 个搜索 tag，因此为本地过滤）
   - rating 为 Questionable（q）或 Explicit（e）的图片会自动加 Telegram spoiler 遮罩
 
 ## danbooru 插件的实现说明
@@ -44,6 +44,7 @@ DANBOORU_API_KEY=你的APIKey
 - `/setu`：从 [Lolicon API v2](https://api.lolicon.app/setu/v2) 随机获取一张 Pixiv 图片并发送（一条消息）
   - 默认：`r18=0`（非 R18）、`aiType=1`（非 AI 作品）
   - `/setu r18 [标签...]`：加上 `r18` 参数即获取 R18 作品（等价于 `r18=1`）
+  - `/setu <数量> [r18] [标签...]`：可选的前置数量（1~10），如 `/setu 5`、`/setu 5 r18`（每张间隔 1 秒，逐张发送）
   - 消息内容：图片 + PID（跳转 `https://www.pixiv.net/artworks/<PID>`）+ 作者 UID（跳转 `https://www.pixiv.net/users/<UID>`）+ `#tag` 列表（空格分隔）
   - `/setu <标签...>`：按标签筛选（最多 3 个条件，AND；单个条件内可用 `|` 表示 OR），如 `/setu ブルーアーカイブ`
   - `/setu r18=1` / `/setu aiType=2`：也可显式覆盖默认值（r18 取 0/1/2 或 false/true；aiType 取 0/1/2，0 未知、1 非 AI、2 AI），例如 `/setu r18=1 aiType=2 <标签...>`
@@ -66,6 +67,7 @@ DANBOORU_API_KEY=你的APIKey
   - 首选来源失败时自动用另一来源兜底；浏览器 UA + 3 次重试 + 抓取间隔 ≥ 1 秒；图片仅内存处理，不落盘
 
 - `/saoji`（隐藏命令，不在菜单和帮助中展示）：随机发送一张图片（图片始终带 Telegram spoiler 遮罩），**三来源每次按权重随机**：
+  - `/saoji <数量>`：可选的前置数量（1~10），如 `/saoji 5`；多张时合成一条相册（media group）发送，图片仍带 spoiler
   - **MissKON**（50%）：通过 `misskon.com` 的 WordPress REST API（`/wp-json/wp/v2/posts?per_page=20&_fields=id,link,content`）取随机页 → 随机文章 → 正文 `content.rendered` 内随机图片（`data-src` / `src`，宿主支持 misskon.com / mrcong.com / bp.blogspot.com）
   - **Girl Atlas**（25%）：抓取 `www.girl-atlas.com/daily-updates` 的相册列表 → 随机相册 → 页内随机一张大图（`!lrg`）
   - **Danryoku**（25%）：抓取 `danryoku.com` 的 `cosplay` / `japan` / `china` / `korea` / `taiwan` 分类 → 随机分类 → 随机页 → 随机文章 → 正文 `id="post-content"` 内随机图片（`data-lazy-src`）

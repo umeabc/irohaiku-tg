@@ -25,6 +25,10 @@ type Item struct {
 // Result is the ordered list of items a command wants to send.
 type Result struct {
 	Items []Item
+	// Album requests that the Telegram frontend send all images as one media
+	// group (sendMediaGroup) instead of separate photo messages. The bridge
+	// frontend ignores it and still returns one image per item.
+	Album bool
 }
 
 // TextResult builds a result containing a single text message.

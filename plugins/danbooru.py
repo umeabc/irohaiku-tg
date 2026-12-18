@@ -42,7 +42,7 @@ MAX_COUNT = 10  # 单次最多发送的张数
 SEND_INTERVAL = 1.0  # 多张图片之间的发送间隔（秒）
 
 # 黑名单 tag：随机抽到带这些 tag 的图片时跳过并重抽
-BLACKLIST_TAGS = {"yaoi", "scat", "guro"}
+BLACKLIST_TAGS = {"yaoi", "scat", "guro", "furry"}
 
 
 class DanbooruConfig(BaseModel):

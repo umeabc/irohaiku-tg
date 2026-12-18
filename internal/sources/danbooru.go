@@ -28,7 +28,7 @@ const (
 )
 
 // Blacklisted Danbooru tags: posts carrying these are skipped and re-drawn.
-var danbooruBlacklist = []string{"yaoi", "scat", "guro"}
+var danbooruBlacklist = []string{"yaoi", "scat", "guro", "furry"}
 
 func danbooruIsBlacklisted(tagString string) bool {
 	for _, tag := range strings.Fields(strings.ToLower(tagString)) {

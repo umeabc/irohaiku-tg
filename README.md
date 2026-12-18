@@ -18,6 +18,8 @@ irohaiku_bot：Telegram 图片 / 查询机器人，使用 **Go + telebot v4** �
 
 隐藏命令：`/help`、`/ping`、`/echo`、`/saoji`，不在 Telegram 菜单中展示。
 
+`/setu`、`/saoji` 支持前置数量（1~10）：`/setu 5`、`/setu 5 r18`、`/saoji 5`；`/saoji` 多张时合并为一条相册发送。
+
 ## 构建
 
 需要 Go 1.22+：
