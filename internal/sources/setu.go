@@ -11,8 +11,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/umeabc/irohaiku-tg/internal/imageconv"
 )
 
 const SetuCaptionMax = 1024
@@ -192,51 +190,46 @@ type setuFetchResult struct {
 	err  error
 }
 
+func fetchSetuCandidate(ctx context.Context, u string, headers map[string]string, timeout time.Duration) ([]byte, string, error) {
+	resp, err := Do(ctx, http.MethodGet, u, headers, nil, timeout)
+	if err != nil {
+		return nil, "", err
+	}
+	if resp.Status != http.StatusOK {
+		return nil, "", &HTTPStatusError{Status: resp.Status}
+	}
+	if !validImage(resp.Body) {
+		return nil, "", ErrInvalidImage
+	}
+	return resp.Body, u, nil
+}
+
 // fetchFirstSetu tries all candidate URLs in parallel and returns the first
 // successful download. The others are cancelled once one succeeds.
 func fetchFirstSetu(ctx context.Context, urls []string, headers map[string]string, timeout time.Duration) ([]byte, string, error) {
 	if len(urls) == 1 {
-		resp, err := Do(ctx, http.MethodGet, urls[0], headers, nil, timeout)
-		if err != nil {
-			return nil, "", err
-		}
-		if resp.Status != 200 {
-			return nil, "", fmt.Errorf("图片下载失败（HTTP %d）", resp.Status)
-		}
-		if len(resp.Body) < 128 {
-			return nil, "", errors.New("图片下载失败（内容为空）")
-		}
-		return resp.Body, urls[0], nil
+		return fetchSetuCandidate(ctx, urls[0], headers, timeout)
 	}
 	raceCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ch := make(chan setuFetchResult, len(urls))
 	for _, u := range urls {
 		go func(u string) {
-			resp, err := Do(raceCtx, http.MethodGet, u, headers, nil, timeout)
-			if err != nil {
-				ch <- setuFetchResult{err: err}
-				return
-			}
-			if resp.Status != 200 {
-				ch <- setuFetchResult{err: fmt.Errorf("图片下载失败（HTTP %d）", resp.Status)}
-				return
-			}
-			if len(resp.Body) < 128 {
-				ch <- setuFetchResult{err: errors.New("图片下载失败（内容为空）")}
-				return
-			}
-			ch <- setuFetchResult{data: resp.Body, url: u}
+			data, usedURL, err := fetchSetuCandidate(raceCtx, u, headers, timeout)
+			ch <- setuFetchResult{data: data, url: usedURL, err: err}
 		}(u)
 	}
-	var lastErr error = errors.New("没有可用的图片地址")
+	lastErr := errors.New("没有可用的图片地址")
 	for range urls {
-		r := <-ch
-		if r.err == nil {
-			cancel()
-			return r.data, r.url, nil
+		select {
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		case r := <-ch:
+			if r.err == nil {
+				return r.data, r.url, nil
+			}
+			lastErr = preferDownloadError(lastErr, r.err)
 		}
-		lastErr = r.err
 	}
 	return nil, "", lastErr
 }
@@ -244,39 +237,46 @@ func fetchFirstSetu(ctx context.Context, urls []string, headers map[string]strin
 // DownloadSetuImage downloads the regular image of a Lolicon item.
 func DownloadSetuImage(ctx context.Context, post *SetuItem) (string, []byte, error) {
 	headers := map[string]string{"User-Agent": BotUA, "Referer": "https://www.pixiv.net/"}
-	lastErr := "没有可用的图片地址"
+	lastErr := errors.New("没有可用的图片地址")
+	download := func(urls []string, timeout time.Duration) (string, []byte, error) {
+		data, usedURL, err := fetchFirstSetu(ctx, urls, headers, timeout)
+		if err != nil {
+			return "", nil, err
+		}
+		ext := ImageExt(usedURL)
+		if !IsImageExt(ext) {
+			ext = "jpg"
+		}
+		return normalizeImage(ctx, data, fmt.Sprintf("setu_%d.%s", post.PID, ext))
+	}
 	for _, size := range []string{"regular", "small", "original"} {
+		if err := ctx.Err(); err != nil {
+			return "", nil, err
+		}
 		imgURL := post.URLs[size]
 		if imgURL == "" {
 			continue
 		}
 		if direct, ok := setuPximgURL(imgURL); ok {
-			data, usedURL, err := fetchFirstSetu(ctx, []string{direct}, headers, 30*time.Second)
+			name, data, err := download([]string{direct}, 30*time.Second)
 			if err == nil {
-				ext := strings.ToLower(ImageExt(usedURL))
-				if ext == "" || !IsImageExt(ext) {
-					ext = "jpg"
-				}
-				name := fmt.Sprintf("setu_%d.%s", post.PID, ext)
-				data, name = imageconv.Normalize(data, name)
 				return name, data, nil
 			}
-			lastErr = fmt.Sprintf("图片下载失败：%v", err)
+			lastErr = preferDownloadError(lastErr, err)
+			if imgURL == direct || ctx.Err() != nil {
+				continue
+			}
 		}
-		data, usedURL, err := fetchFirstSetu(ctx, setuMirrorCandidates(imgURL), headers, 60*time.Second)
-		if err != nil {
-			lastErr = fmt.Sprintf("图片下载失败：%v", err)
-			continue
+		name, data, err := download(setuMirrorCandidates(imgURL), 60*time.Second)
+		if err == nil {
+			return name, data, nil
 		}
-		ext := strings.ToLower(ImageExt(usedURL))
-		if ext == "" || !IsImageExt(ext) {
-			ext = "jpg"
-		}
-		name := fmt.Sprintf("setu_%d.%s", post.PID, ext)
-		data, name = imageconv.Normalize(data, name)
-		return name, data, nil
+		lastErr = preferDownloadError(lastErr, err)
 	}
-	return "", nil, errors.New(lastErr)
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	return "", nil, fmt.Errorf("图片下载失败：%w", lastErr)
 }
 
 // setuEscape matches Python's html.escape(..., quote=False).

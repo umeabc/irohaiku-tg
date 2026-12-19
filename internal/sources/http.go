@@ -25,12 +25,38 @@ const (
 		"(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
-const maxBodyBytes = 32 << 20
+const (
+	maxBodyBytes   = 32 << 20
+	preferredIPTTL = 10 * time.Minute
+)
 
-var httpClient = &http.Client{}
+var (
+	httpClient          = &http.Client{}
+	downloadSlots       = make(chan struct{}, 8)
+	errResponseTooLarge = errors.New("响应体超过 32 MiB 上限")
+)
 
-// HTTPStatusError is returned when a request receives a definitive non-200
-// response that should not be retried (currently HTTP 404).
+// acquireDownload is shared by HTTP and curl. Hold the slot until the body
+// has been consumed, but not during backoff, image conversion or DNS probing.
+func acquireDownload(ctx context.Context) (release func(), err error) {
+	return acquireSlot(ctx, downloadSlots)
+}
+
+func acquireSlot(ctx context.Context, slots chan struct{}) (func(), error) {
+	select {
+	case slots <- struct{}{}:
+		// Cancellation and admission can become ready simultaneously.
+		if err := ctx.Err(); err != nil {
+			<-slots
+			return nil, err
+		}
+		return func() { <-slots }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// HTTPStatusError carries a non-200 GET status, including non-retryable 404.
 type HTTPStatusError struct {
 	Status int
 }
@@ -45,7 +71,7 @@ func IsHTTPNotFound(err error) bool {
 	return errors.As(err, &se) && se.Status == 404
 }
 
-// HTTPResp is a fully read HTTP response.
+// HTTPResp holds the response body except for 404, which only needs status.
 type HTTPResp struct {
 	Status int
 	Header http.Header
@@ -54,8 +80,17 @@ type HTTPResp struct {
 
 // Do performs a single HTTP request with a context timeout.
 func Do(ctx context.Context, method, rawurl string, headers map[string]string, body []byte, timeout time.Duration) (*HTTPResp, error) {
+	return doHTTP(ctx, httpClient, method, rawurl, headers, body, timeout)
+}
+
+func doHTTP(ctx context.Context, client *http.Client, method, rawurl string, headers map[string]string, body []byte, timeout time.Duration) (*HTTPResp, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	release, err := acquireDownload(cctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 
 	var rdr io.Reader
 	if body != nil {
@@ -68,42 +103,75 @@ func Do(ctx context.Context, method, rawurl string, headers map[string]string, b
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		if cctx.Err() != nil {
-			return nil, fmt.Errorf("请求超时")
+			return nil, cctx.Err()
 		}
 		return nil, err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	result := &HTTPResp{Status: resp.StatusCode, Header: resp.Header}
+	if resp.StatusCode == http.StatusNotFound || resp.Body == http.NoBody {
+		return result, nil
+	}
+	result.Body, err = readLimitedBody(resp, maxBodyBytes)
 	if err != nil {
 		return nil, err
 	}
-	return &HTTPResp{Status: resp.StatusCode, Header: resp.Header, Body: data}, nil
+	return result, nil
+}
+
+func readLimitedBody(resp *http.Response, limit int64) ([]byte, error) {
+	if resp.ContentLength > limit {
+		return nil, errResponseTooLarge
+	}
+	// Content-Length can be unknown (chunked or transparently decompressed).
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if int64(len(data)) > limit {
+		return nil, errResponseTooLarge
+	}
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// getOnce normalizes status errors for every GET strategy. An empty IP uses
+// the default client; only the dial target changes for a pinned address.
+func getOnce(ctx context.Context, rawurl string, headers map[string]string, ip string, timeout time.Duration) (*HTTPResp, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var resp *HTTPResp
+	var err error
+	if ip == "" {
+		resp, err = Do(ctx, http.MethodGet, rawurl, headers, nil, timeout)
+	} else {
+		resp, err = doViaIP(ctx, rawurl, headers, ip, timeout)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("请求失败：%w", err)
+	}
+	if resp.Status != http.StatusOK {
+		return nil, &HTTPStatusError{Status: resp.Status}
+	}
+	return resp, nil
+}
+
+func retryGET(ctx context.Context, err error) bool {
+	return err != nil && ctx.Err() == nil && !IsHTTPNotFound(err) && !errors.Is(err, errResponseTooLarge)
 }
 
 // Get performs a GET with up to 3 attempts, succeeding only on HTTP 200.
 func Get(ctx context.Context, rawurl string, headers map[string]string, timeout time.Duration) (*HTTPResp, error) {
-	var last error
-	for attempt := 0; attempt < 3; attempt++ {
-		resp, err := Do(ctx, http.MethodGet, rawurl, headers, nil, timeout)
-		if err == nil && resp.Status == 200 {
-			return resp, nil
+	for attempt := 1; ; attempt++ {
+		resp, err := getOnce(ctx, rawurl, headers, "", timeout)
+		if !retryGET(ctx, err) || attempt == 3 {
+			return resp, err
 		}
-		if err == nil && resp.Status == 404 {
-			return nil, &HTTPStatusError{Status: 404}
-		}
-		if err == nil {
-			last = fmt.Errorf("HTTP %d", resp.Status)
-		} else {
-			last = err
-		}
-		if attempt < 2 {
-			Sleep(ctx, 500*time.Millisecond)
-		}
+		Sleep(ctx, 500*time.Millisecond)
 	}
-	return nil, fmt.Errorf("请求失败：%v", last)
 }
 
 // GetViaIPs performs GET attempts by dialing each candidate IP directly while
@@ -111,45 +179,17 @@ func Get(ctx context.Context, rawurl string, headers map[string]string, timeout 
 // It is meant for hosts whose DNS answers are unreachable on this network. If
 // every IP fails it makes one last attempt through the normal resolver.
 func GetViaIPs(ctx context.Context, rawurl string, headers map[string]string, timeout time.Duration, ips []string) (*HTTPResp, error) {
-	var last error
 	for _, ip := range ips {
-		resp, err := doViaIP(ctx, rawurl, headers, ip, timeout)
-		if err == nil && resp.Status == 200 {
-			return resp, nil
-		}
-		if err == nil && resp.Status == 404 {
-			return nil, &HTTPStatusError{Status: 404}
-		}
-		if err != nil {
-			last = err
-		} else {
-			last = fmt.Errorf("HTTP %d", resp.Status)
+		resp, err := getOnce(ctx, rawurl, headers, ip, timeout)
+		if !retryGET(ctx, err) {
+			return resp, err
 		}
 	}
 	// Final fallback: normal DNS resolution.
-	resp, err := Do(ctx, http.MethodGet, rawurl, headers, nil, timeout)
-	if err == nil && resp.Status == 200 {
-		return resp, nil
-	}
-	if err == nil && resp.Status == 404 {
-		return nil, &HTTPStatusError{Status: 404}
-	}
-	if err != nil {
-		var se *HTTPStatusError
-		if errors.As(err, &se) {
-			return nil, err
-		}
-		last = err
-	} else {
-		last = fmt.Errorf("HTTP %d", resp.Status)
-	}
-	return nil, fmt.Errorf("请求失败：%v", last)
+	return getOnce(ctx, rawurl, headers, "", timeout)
 }
 
 func doViaIP(ctx context.Context, rawurl string, headers map[string]string, ip string, timeout time.Duration) (*HTTPResp, error) {
-	cctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
 	u, err := url.Parse(rawurl)
 	if err != nil {
 		return nil, err
@@ -164,113 +204,95 @@ func doViaIP(ctx context.Context, rawurl string, headers map[string]string, ip s
 			if strings.EqualFold(host, origHost) {
 				addr = net.JoinHostPort(ip, port)
 			}
-			return (&net.Dialer{}).DialContext(dctx, network, addr)
+			return (&net.Dialer{Timeout: timeout, FallbackDelay: -1}).DialContext(dctx, network, addr)
 		},
-		ForceAttemptHTTP2: true,
+		TLSHandshakeTimeout: timeout,
+		ForceAttemptHTTP2:   true,
 	}
 	defer tr.CloseIdleConnections()
-
-	req, err := http.NewRequestWithContext(cctx, http.MethodGet, rawurl, nil)
-	if err != nil {
-		return nil, err
-	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	resp, err := (&http.Client{Transport: tr}).Do(req)
-	if err != nil {
-		if cctx.Err() != nil {
-			return nil, fmt.Errorf("请求超时")
-		}
-		return nil, err
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
-	if err != nil {
-		return nil, err
-	}
-	return &HTTPResp{Status: resp.StatusCode, Header: resp.Header, Body: data}, nil
+	return doHTTP(ctx, &http.Client{Transport: tr}, http.MethodGet, rawurl, headers, nil, timeout)
 }
 
-// GetSequentialViaIPs resolves the URL hostname and dials the A records one by
-// one with a short per-IP connect timeout, keeping the URL hostname for
-// Host/SNI/certificate checks. Sequential (instead of parallel) connections
-// avoid image CDNs that throttle/block multiple simultaneous connections from
-// the same client, while a short per-IP timeout skips dead addresses quickly.
-// If the URL is not HTTPS or no IP answers, it falls back to Get.
-func GetSequentialViaIPs(ctx context.Context, rawurl string, headers map[string]string, timeout time.Duration, maxIPs int) (*HTTPResp, error) {
-	u, err := url.Parse(rawurl)
-	if err != nil || u.Scheme != "https" || maxIPs < 1 {
-		return Get(ctx, rawurl, headers, timeout)
-	}
-	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", u.Hostname())
-	if err != nil || len(ips) == 0 {
-		return Get(ctx, rawurl, headers, timeout)
-	}
-	// DNS order may put dead addresses first; try a random subset/order.
-	rand.Shuffle(len(ips), func(i, j int) { ips[i], ips[j] = ips[j], ips[i] })
-	if len(ips) > maxIPs {
-		ips = ips[:maxIPs]
-	}
-	origHost := u.Hostname()
-	tr := &http.Transport{
-		DialContext: func(dctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			if !strings.EqualFold(host, origHost) {
-				return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(dctx, network, addr)
-			}
-			var lastErr error
-			for _, ip := range ips {
-				if dctx.Err() != nil {
-					return nil, dctx.Err()
-				}
-				conn, err := (&net.Dialer{Timeout: 4 * time.Second}).DialContext(
-					dctx, network, net.JoinHostPort(ip.String(), port))
-				if err == nil {
-					return conn, nil
-				}
-				lastErr = err
-			}
-			if lastErr == nil {
-				lastErr = fmt.Errorf("没有可用 IP")
-			}
-			return nil, lastErr
-		},
-		ForceAttemptHTTP2: true,
-	}
-	defer tr.CloseIdleConnections()
-	cctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+type preferredIP struct {
+	ip      string
+	expires time.Time
+}
 
-	req, err := http.NewRequestWithContext(cctx, http.MethodGet, rawurl, nil)
+type sequentialDownloader struct {
+	gate      chan struct{}
+	lookup    func(context.Context, string, string) ([]net.IP, error)
+	perIP     time.Duration
+	preferred map[string]preferredIP // guarded by gate
+}
+
+var yituyuDownloads = &sequentialDownloader{
+	gate:      make(chan struct{}, 1),
+	lookup:    net.DefaultResolver.LookupIP,
+	perIP:     6 * time.Second,
+	preferred: make(map[string]preferredIP),
+}
+
+// GetSequentialViaIPs serializes yituyu image downloads across commands and
+// protocols. Queueing, DNS and all HTTP attempts share the same total budget.
+func GetSequentialViaIPs(ctx context.Context, rawurl string, headers map[string]string, timeout time.Duration, maxIPs int) (*HTTPResp, error) {
+	return yituyuDownloads.get(ctx, rawurl, headers, timeout, maxIPs)
+}
+
+func (d *sequentialDownloader) get(ctx context.Context, rawurl string, headers map[string]string, timeout time.Duration, maxIPs int) (*HTTPResp, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	release, err := acquireSlot(ctx, d.gate)
 	if err != nil {
 		return nil, err
 	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
+	defer release()
+
+	u, err := url.Parse(rawurl)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || maxIPs < 1 {
+		return Get(ctx, rawurl, headers, d.perIP)
 	}
-	resp, err := (&http.Client{Transport: tr}).Do(req)
-	if err != nil {
-		if cctx.Err() != nil {
-			return nil, fmt.Errorf("请求超时")
+	host := strings.ToLower(u.Hostname())
+	ips, err := d.lookup(ctx, "ip4", host)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil || len(ips) == 0 {
+		return Get(ctx, rawurl, headers, d.perIP)
+	}
+	d.orderIPs(host, ips)
+	// Limit the entire request (including TLS, headers and body), not just TCP.
+	for _, ip := range ips[:min(len(ips), maxIPs)] {
+		var resp *HTTPResp
+		resp, err = getOnce(ctx, rawurl, headers, ip.String(), d.perIP)
+		if err == nil {
+			d.preferred[host] = preferredIP{ip.String(), time.Now().Add(preferredIPTTL)}
+			return resp, nil
 		}
-		return nil, fmt.Errorf("请求失败：%v", err)
+		if !retryGET(ctx, err) {
+			return nil, err
+		}
+		delete(d.preferred, host)
 	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
-	if err != nil {
-		return nil, err
+	return nil, err
+}
+
+// Never pin a stale address that has disappeared from the DNS response.
+func (d *sequentialDownloader) orderIPs(host string, ips []net.IP) {
+	now := time.Now()
+	for key, entry := range d.preferred {
+		if !now.Before(entry.expires) {
+			delete(d.preferred, key)
+		}
 	}
-	if resp.StatusCode == 404 {
-		return nil, &HTTPStatusError{Status: 404}
+	rand.Shuffle(len(ips), func(i, j int) { ips[i], ips[j] = ips[j], ips[i] })
+	if best, ok := d.preferred[host]; ok {
+		for i, ip := range ips {
+			if ip.String() == best.ip {
+				ips[0], ips[i] = ips[i], ips[0]
+				break
+			}
+		}
 	}
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("请求失败：HTTP %d", resp.StatusCode)
-	}
-	return &HTTPResp{Status: resp.StatusCode, Header: resp.Header, Body: data}, nil
 }
 
 // Sleep waits for d or until ctx is done.

@@ -1,8 +1,14 @@
 package bridge
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/umeabc/irohaiku-tg/internal/config"
 	"github.com/umeabc/irohaiku-tg/internal/core"
@@ -58,9 +64,9 @@ func TestAllowed(t *testing.T) {
 func TestBuildMessagesLimits(t *testing.T) {
 	s := newTestServer()
 	res := core.Result{Items: []core.Item{
-		{Text: "abc", Image: &core.Image{Name: "a.jpg", Data: []byte{1, 2, 3}}},  // image + text
-		{Text: "01234567890123456789"},                                            // exceeds remaining
-		{Text: "x", Image: &core.Image{Name: "b.jpg", Data: []byte{1}}},           // image limit reached
+		{Text: "abc", Image: &core.Image{Name: "a.jpg", Data: []byte{1, 2, 3}}}, // image + text
+		{Text: "01234567890123456789"},                                          // exceeds remaining
+		{Text: "x", Image: &core.Image{Name: "b.jpg", Data: []byte{1}}},         // image limit reached
 	}}
 	items := s.buildMessages(res)
 	// image + "abc" (remaining 17) + "01234567890123456" (17) + notice
@@ -99,5 +105,92 @@ func TestConfigProblem(t *testing.T) {
 	s.cfg.BridgeChatID = 456
 	if p := s.configProblem(); p == "" {
 		t.Error("expected private chat id mismatch to be rejected")
+	}
+}
+
+func invokeFixture(ctx context.Context, h core.Handler) (*Server, *http.Request) {
+	s := newTestServer()
+	s.cfg.BridgeToken = "test"
+	s.cfg.BridgeUserID = 123
+	s.cfg.BridgeTimeout = 85 * time.Second
+	s.cfg.BridgeMaxCommandChars = 100
+	s.disp = core.NewDispatcher()
+	s.disp.Register("cos", h)
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader(`{"command":"/cos","request_id":"test"}`))
+	r.Header.Set("Authorization", "Bearer test")
+	for range cap(s.sem) {
+		s.sem <- struct{}{}
+	}
+	return s, r
+}
+
+func TestInvokeUsesOneDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		wait, run, wantWait, wantRun int
+		status                       int
+	}{
+		{"success", 12, 5, 12, 5, http.StatusOK},
+		{"queue timeout", 90, 1, 85, 0, http.StatusGatewayTimeout},
+		{"combined timeout", 46, 48, 46, 39, http.StatusGatewayTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				started := time.Now()
+				called := false
+				s, r := invokeFixture(t.Context(), func(ctx context.Context, in core.Input) (core.Result, error) {
+					called = true
+					select {
+					case <-ctx.Done():
+						return core.Result{}, ctx.Err()
+					case <-time.After(time.Duration(tc.run) * time.Second):
+						return core.TextResult("ok"), nil
+					}
+				})
+				time.AfterFunc(time.Duration(tc.wait)*time.Second, func() { <-s.sem })
+				w := httptest.NewRecorder()
+				s.handleInvoke(w, r)
+				synctest.Wait()
+				var reply struct {
+					Elapsed int    `json:"elapsed_ms"`
+					Queue   int    `json:"queue_ms"`
+					Run     int    `json:"execution_ms"`
+					Error   string `json:"error"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
+					t.Fatal(err)
+				}
+				want := (tc.wantWait + tc.wantRun) * 1000
+				if w.Code != tc.status || reply.Elapsed != want || reply.Queue != tc.wantWait*1000 || reply.Run != tc.wantRun*1000 || time.Since(started).Milliseconds() != int64(want) || called != (tc.wantRun > 0) {
+					t.Fatalf("status=%d reply=%+v called=%v elapsed=%v", w.Code, reply, called, time.Since(started))
+				}
+				if w.Code == http.StatusGatewayTimeout && reply.Error != "timeout" {
+					t.Fatalf("error=%q", reply.Error)
+				}
+			})
+		})
+	}
+}
+
+func TestInvokeClientCancellation(t *testing.T) {
+	for _, queued := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s, r := invokeFixture(ctx, func(ctx context.Context, in core.Input) (core.Result, error) {
+				<-ctx.Done()
+				return core.Result{}, ctx.Err()
+			})
+			if !queued {
+				<-s.sem
+			}
+			slots := len(s.sem)
+			time.AfterFunc(time.Second, cancel)
+			w := httptest.NewRecorder()
+			s.handleInvoke(w, r)
+			if w.Body.Len() != 0 || len(s.sem) != slots {
+				t.Errorf("queued=%t: body=%q slots=%d", queued, w.Body.String(), len(s.sem))
+			}
+		})
 	}
 }

@@ -9,7 +9,6 @@ import (
 	"github.com/umeabc/irohaiku-tg/internal/sources"
 )
 
-// imageFetcher picks one image URL from a source and downloads it into memory.
 type imageFetcher func(ctx context.Context) (name string, data []byte, err error)
 
 const (
@@ -17,180 +16,161 @@ const (
 	fetchTotalBudget = 50 * time.Second
 )
 
-// sourcePrimaryBudget is how long the weighted primary source may take before
-// the already-running backups are allowed to win.
 func sourcePrimaryBudget(source string) time.Duration {
 	if source == "jkapi" {
-		// JKAPI's API is consistently slow (30-40s) but usually succeeds.
 		return 42 * time.Second
 	}
 	return 25 * time.Second
 }
 
-// retryOnNotFound wraps a pick+download pair and re-picks when the download
-// fails with HTTP 404, so a stale/deleted image URL does not fail the command.
-func retryOnNotFound(pick func(ctx context.Context) (string, error), download func(ctx context.Context, url string) (string, []byte, error)) imageFetcher {
-	return func(ctx context.Context) (string, []byte, error) {
-		var lastErr error
-		for attempt := 0; attempt < 3; attempt++ {
-			url, err := pick(ctx)
-			if err != nil {
-				return "", nil, err
-			}
-			name, data, err := download(ctx, url)
-			if err == nil {
-				return name, data, nil
-			}
-			lastErr = err
-			if !sources.IsHTTPNotFound(err) {
-				return "", nil, err
-			}
+// Only media failures trigger a redraw. A post API's 404 may instead mean
+// that no matching posts exist. Always finish a successful pick with download
+// so that reserved booru IDs are released even when the context was cancelled.
+func pickAndDownload[T any](ctx context.Context, attempts int, pick func(context.Context) (T, error), download func(context.Context, T) (string, []byte, error)) (T, string, []byte, error) {
+	var post T
+	for {
+		if err := ctx.Err(); err != nil {
+			return post, "", nil, err
 		}
-		return "", nil, lastErr
+		var err error
+		post, err = pick(ctx)
+		if err != nil {
+			return post, "", nil, err
+		}
+		name, data, err := download(ctx, post)
+		attempts--
+		if err == nil || attempts <= 0 || !sources.ShouldRedraw(err) {
+			return post, name, data, err
+		}
 	}
 }
 
-// fetchOneImage fetches one image using the weighted source order. The primary
-// source gets priority (its success wins, which preserves the configured source
-// weights); the remaining sources run as backups in parallel, started after a
-// short delay or immediately when the primary fails. If the primary does not
-// finish within primaryBudget, the first successful backup wins. The whole
-// operation is capped by totalBudget.
+func retryOnNotFound(pick func(context.Context) (string, error), download func(context.Context, string) (string, []byte, error)) imageFetcher {
+	return func(ctx context.Context) (string, []byte, error) {
+		_, name, data, err := pickAndDownload(ctx, 3, pick, download)
+		return name, data, err
+	}
+}
+
+// Start one backup at a time (~1.5s, 4s, 8s, then every 4s in production).
+// Failures advance the schedule. Keep only the first successful backup and
+// stop all other backups, without disturbing the weighted primary.
 func fetchOneImage(ctx context.Context, order []string, fetchers map[string]imageFetcher, primaryBudget, backupDelay, totalBudget time.Duration) (string, []byte, error) {
 	if len(order) == 0 {
 		return "", nil, fmt.Errorf("没有可用来源")
 	}
-	primary := order[0]
-	opCtx, cancelAll := context.WithCancel(ctx)
-	defer cancelAll()
-
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	op, stop := context.WithTimeout(ctx, totalBudget)
+	defer stop()
+	primary, stopPrimary := context.WithCancel(op)
+	defer stopPrimary()
+	backups, stopBackups := context.WithCancel(op)
+	defer stopBackups()
 	type result struct {
-		source string
-		name   string
-		data   []byte
-		err    error
+		index int
+		name  string
+		data  []byte
+		err   error
 	}
+	// Each source can send once, even after the coordinator returns.
 	results := make(chan result, len(order))
-
-	srcCtx := make(map[string]context.Context, len(order))
-	srcCancel := make(map[string]context.CancelFunc, len(order))
-	for _, src := range order {
-		c, cancel := context.WithCancel(opCtx)
-		srcCtx[src] = c
-		srcCancel[src] = cancel
-	}
-
-	launch := func(src string) {
-		fetch := fetchers[src]
+	launch := func(c context.Context, i int) {
+		fetch := fetchers[order[i]]
 		if fetch == nil {
-			results <- result{source: src, err: fmt.Errorf("未知来源 %s", src)}
+			results <- result{index: i, err: fmt.Errorf("未知来源 %s", order[i])}
 			return
 		}
-		c := srcCtx[src]
 		go func() {
+			if c.Err() != nil {
+				return
+			}
 			name, data, err := fetch(c)
-			results <- result{source: src, name: name, data: data, err: err}
+			if c.Err() == nil {
+				results <- result{i, name, data, err}
+			}
 		}()
 	}
-
-	launch(primary)
+	launch(primary, 0)
+	primaryTimer := time.NewTimer(primaryBudget)
+	defer primaryTimer.Stop()
+	backupTimer := time.NewTimer(backupDelay)
+	defer backupTimer.Stop()
+	next, running := 1, 0
 	primaryPending := true
-	backupsStarted := false
-	backupsPending := 0
-	fallbackReady := false
-	var fallback result
+	var fallback *result
 	var errs []string
-
-	startBackups := func() {
-		if backupsStarted {
+	startNext := func() {
+		if next >= len(order) || fallback != nil || op.Err() != nil {
 			return
 		}
-		backupsStarted = true
-		for _, src := range order[1:] {
-			launch(src)
+		launch(backups, next)
+		next++
+		running++
+		if next == len(order) {
+			backupTimer.Stop()
+			return
 		}
-		backupsPending = len(order) - 1
-	}
-
-	backupTimer := time.NewTimer(backupDelay)
-	primaryTimer := time.NewTimer(primaryBudget)
-	totalTimer := time.NewTimer(totalBudget)
-	defer backupTimer.Stop()
-	defer primaryTimer.Stop()
-	defer totalTimer.Stop()
-
-	returnError := func() (string, []byte, error) {
-		if len(errs) == 0 {
-			return "", nil, fmt.Errorf("所有来源均失败")
+		delay := 4 * time.Second
+		if next == 2 {
+			delay = 2500 * time.Millisecond
 		}
-		return "", nil, fmt.Errorf("%s", strings.Join(errs, "；"))
+		backupTimer.Reset(delay)
 	}
-
 	for {
+		if err := ctx.Err(); err != nil {
+			return "", nil, err
+		}
+		if !primaryPending {
+			if fallback != nil {
+				return fallback.name, fallback.data, nil
+			}
+			if running == 0 && next == len(order) {
+				return "", nil, fmt.Errorf("%s", strings.Join(errs, "；"))
+			}
+		}
 		select {
-		case <-ctx.Done():
-			return "", nil, ctx.Err()
-		case <-totalTimer.C:
-			errs = append(errs, "获取超时")
-			return "", nil, fmt.Errorf("%s", strings.Join(errs, "；"))
+		case <-op.Done():
+			if err := ctx.Err(); err != nil {
+				return "", nil, err
+			}
+			return "", nil, fmt.Errorf("%s", strings.Join(append(errs, "获取超时"), "；"))
 		case <-backupTimer.C:
-			if primaryPending {
-				startBackups()
-			}
+			startNext()
 		case <-primaryTimer.C:
-			if primaryPending {
-				primaryPending = false
-				srcCancel[primary]()
-				errs = append(errs, fmt.Sprintf("%s: 超时", primary))
-				startBackups()
-				if fallbackReady {
-					return fallback.name, fallback.data, nil
-				}
-				if backupsStarted && backupsPending == 0 {
-					return returnError()
-				}
-			}
+			primaryPending = false
+			stopPrimary()
+			errs = append(errs, order[0]+": 超时")
+			startNext()
 		case r := <-results:
-			if r.source == primary {
+			if r.index == 0 {
 				if !primaryPending {
-					continue // primary already abandoned (timed out)
+					continue
 				}
 				primaryPending = false
+				primaryTimer.Stop()
 				if r.err == nil {
 					return r.name, r.data, nil
 				}
-				errs = append(errs, fmt.Sprintf("%s: %v", r.source, r.err))
-				backupTimer.Stop()
-				startBackups()
-				if fallbackReady {
-					return fallback.name, fallback.data, nil
-				}
-				if backupsStarted && backupsPending == 0 {
-					return returnError()
-				}
-				continue
-			}
-			// Backup result.
-			if backupsPending > 0 {
-				backupsPending--
-			}
-			if r.err == nil {
-				if primaryPending {
-					fallbackReady = true
-					fallback = r
+			} else {
+				running--
+				if fallback != nil {
 					continue
 				}
-				return r.name, r.data, nil
+				if r.err == nil {
+					fallback = &r
+					stopBackups()
+					backupTimer.Stop()
+					continue
+				}
 			}
-			errs = append(errs, fmt.Sprintf("%s: %v", r.source, r.err))
-			if !primaryPending && !fallbackReady && backupsStarted && backupsPending == 0 {
-				return returnError()
-			}
+			errs = append(errs, fmt.Sprintf("%s: %v", order[r.index], r.err))
+			startNext()
 		}
 	}
 }
 
-// fetchOneImageDefault runs fetchOneImage with the production budgets.
 func fetchOneImageDefault(ctx context.Context, order []string, fetchers map[string]imageFetcher) (string, []byte, error) {
 	if len(order) == 0 {
 		return "", nil, fmt.Errorf("没有可用来源")

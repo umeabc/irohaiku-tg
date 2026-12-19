@@ -21,13 +21,19 @@ irohaiku_bot：Telegram 图片 / 查询机器人，使用 **Go + telebot v4** �
 
 `/setu`、`/saoji`、`/cos`、`/jk` 支持前置数量（1~9）：`/setu 5`、`/setu 5 r18`、`/saoji 5`、`/cos 9`、`/jk 9`；`/saoji`、`/cos`、`/jk` 多张时合并为一条相册发送（发送前会修正超过 Telegram 图片尺寸限制的图片）。AstrBot 桥接调用 `/cos`、`/jk` 时忽略数量参数，始终只返回一张。
 
-图片上传格式：所有下载到的图片统一处理（JPEG 原样保留；**GIF 不转换**，Telegram 端作为动图发送；PNG / WebP / AVIF / BMP / TIFF 等其它格式解码后转成 JPEG，透明背景铺白，质量 85）。超过 Telegram 照片尺寸限制的 JPEG 会按比例缩放/补边。
+图片上传格式：校验格式、尺寸和解码结果（上限 2400 万像素），拒绝网页、损坏图片和超限响应。JPEG 原样保留，**GIF 不转换**，Telegram 端作为动图发送；PNG / WebP / AVIF / BMP / TIFF 等其它格式转 JPEG，透明背景铺白，质量 85。Telegram 超限照片会自动缩放/补边。带 spoiler 的静图发送失败会压缩后带遮挡重试一次，仍失败或动图发送失败时只提示，不降级为无遮挡文档。
 
-获取策略：`/cos`、`/jk`、`/saoji` 按权重选首选来源，首选成功优先采用（保持权重）；其余来源约 1.5 秒后并行作为备份启动，首选失败或超时（JKAPI 42 秒、其它 25 秒）时取首个成功备份；单张整体预算 50 秒。下载遇到 HTTP 404 会自动重抽一张（同一来源最多 3 次）；`/danbooru`、`/cosbooru`、`/setu` 下载遇到 404 也会重抽一次。AstrBot 桥接超时服务端默认 85 秒（AstrBot 插件超时 90 秒）。
+## 获取策略
+
+- `/cos`、`/jk`、`/saoji` 先按权重抽取首选来源。约 1.5、4、8 秒各启动一个备份，之后每 4 秒再加一个，已有来源失败会提前补位。保留最先成功的备份，取消其余备份；首选失败或超时（JKAPI 42 秒、其它 25 秒）才使用它。单张总预算 50 秒。
+- 多图按请求顺序汇总。`/saoji` 每次最多同时获取 2 张，其他随机图命令最多 3 张。两个 Booru 站各自保持 API 调用间隔至少 1 秒；先临时占用帖子 ID，下载并校验成功后才写入去重记录，失败或取消则释放。
+- 下载遇到 404 或无效图片，优先尝试同帖可用的其他规格或镜像，均失败再重抽。三个相册命令同一来源最多抽 3 次；`/danbooru`、`/cosbooru`、`/setu` 最多抽 2 次。查询 API 的无结果响应不触发图片重抽。
+- Telegram 和 AstrBot 共享 8 个来源 HTTP / curl 图片下载名额、2 个图片处理名额。yituyu 图片全局串行，单个 IP 完整请求最多 6 秒，排队、DNS 和所有尝试共 20 秒；最近成功且仍在 DNS 答案中的 IP 在 10 分钟内优先。
+- AstrBot 桥接服务端默认 85 秒（包含排队，插件超时 90 秒）；响应及日志提供 `queue_ms`、`execution_ms` 和 `elapsed_ms`。
 
 ## 构建
 
-需要 Go 1.22+：
+需要 Go 1.27.5+，运行 Booru 命令还需要 `curl`：
 
 ```bash
 go build -tags nodynamic -trimpath -ldflags "-s -w" -o irohaiku-bot ./cmd/irohaiku-bot

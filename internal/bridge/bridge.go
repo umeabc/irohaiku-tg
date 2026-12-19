@@ -100,6 +100,7 @@ func (s *Server) chatID() int64 {
 }
 
 func (s *Server) handleInvoke(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -125,7 +126,27 @@ func (s *Server) handleInvoke(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "command_too_long", "")
 		return
 	}
+	// One deadline for reading, queueing and executing. A context alone does
+	// not interrupt a blocked request-body read on a live HTTP connection.
+	ctx, cancel := context.WithDeadline(r.Context(), started.Add(s.cfg.BridgeTimeout))
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(deadline)
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
+	_ = rc.SetReadDeadline(time.Time{})
+	if ctx.Err() == context.Canceled {
+		slog.Info("[astrbot-bridge] 客户端在提交请求时取消", "elapsed_ms", time.Since(started).Milliseconds())
+		return
+	}
+	if ctx.Err() == context.DeadlineExceeded || !time.Now().Before(deadline) {
+		elapsed := time.Since(started).Milliseconds()
+		slog.Warn("[astrbot-bridge] 读取请求超时", "elapsed_ms", elapsed, "queue_ms", 0, "execution_ms", 0)
+		writeJSON(w, http.StatusGatewayTimeout, map[string]any{
+			"ok": false, "error": "timeout", "elapsed_ms": elapsed, "queue_ms": 0, "execution_ms": 0,
+		})
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "")
 		return
@@ -178,14 +199,6 @@ func (s *Server) handleInvoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Acquire the concurrency slot (4, like the NoneBot plugin).
-	select {
-	case s.sem <- struct{}{}:
-	case <-r.Context().Done():
-		return
-	}
-	defer func() { <-s.sem }()
-
 	head, args := splitCommand(command)
 	in := core.Input{
 		Command: head,
@@ -195,44 +208,75 @@ func (s *Server) handleInvoke(w http.ResponseWriter, r *http.Request) {
 		Bridge:  true,
 	}
 
-	started := time.Now()
-	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.BridgeTimeout)
-	defer cancel()
+	queued := time.Now()
+	var executing time.Time
+	finish := func(messages []map[string]any, err error) {
+		now := time.Now()
+		wait, run := now.Sub(queued), time.Duration(0)
+		if !executing.IsZero() {
+			wait, run = executing.Sub(queued), now.Sub(executing)
+		}
+		elapsed := now.Sub(started).Milliseconds()
+		log := slog.With("request_id", requestID, "head", head,
+			"elapsed_ms", elapsed, "queue_ms", wait.Milliseconds(), "execution_ms", run.Milliseconds())
+		if ctx.Err() == context.Canceled {
+			log.Info("[astrbot-bridge] 客户端已取消请求")
+			return
+		}
+		body := map[string]any{
+			"ok": false, "request_id": requestID, "elapsed_ms": elapsed,
+			"queue_ms": wait.Milliseconds(), "execution_ms": run.Milliseconds(),
+		}
+		switch {
+		case ctx.Err() == context.DeadlineExceeded || !now.Before(deadline):
+			log.Warn("[astrbot-bridge] 请求超时", "queued", executing.IsZero())
+			body["error"] = "timeout"
+			writeJSON(w, http.StatusGatewayTimeout, body)
+		case err != nil:
+			log.Error("[astrbot-bridge] 指令执行异常", "err", err)
+			body["error"] = "internal_error"
+			writeJSON(w, http.StatusInternalServerError, body)
+		default:
+			log.Info("[astrbot-bridge] 执行完成", "items", len(messages))
+			body["ok"], body["messages"] = true, messages
+			writeJSON(w, http.StatusOK, body)
+		}
+	}
+
+	select {
+	case s.sem <- struct{}{}:
+		defer func() { <-s.sem }()
+	case <-ctx.Done():
+		finish(nil, ctx.Err())
+		return
+	}
+	// The slot and cancellation may become ready at the same time.
+	if ctx.Err() != nil || !time.Now().Before(deadline) {
+		finish(nil, ctx.Err())
+		return
+	}
+	executing = time.Now()
 
 	type dispatchResult struct {
-		res core.Result
-		err error
+		messages []map[string]any
+		err      error
 	}
 	done := make(chan dispatchResult, 1)
 	go func() {
 		res, err := s.disp.Dispatch(ctx, in)
-		done <- dispatchResult{res, err}
+		var messages []map[string]any
+		if err == nil && ctx.Err() == nil {
+			messages = s.buildMessages(res)
+		}
+		done <- dispatchResult{messages, err}
 	}()
 
-	var res core.Result
 	select {
 	case <-ctx.Done():
-		slog.Warn("[astrbot-bridge] 指令执行超时", "request_id", requestID, "head", head)
-		writeError(w, http.StatusGatewayTimeout, "timeout", "")
-		return
+		finish(nil, ctx.Err())
 	case out := <-done:
-		if out.err != nil {
-			slog.Error("[astrbot-bridge] 指令执行异常", "request_id", requestID, "head", head, "err", out.err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "")
-			return
-		}
-		res = out.res
+		finish(out.messages, out.err)
 	}
-
-	elapsed := time.Since(started).Milliseconds()
-	messages := s.buildMessages(res)
-	slog.Info("[astrbot-bridge] 执行完成", "request_id", requestID, "head", head, "items", len(messages), "elapsed_ms", elapsed)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"request_id": requestID,
-		"messages":   messages,
-		"elapsed_ms": elapsed,
-	})
 }
 
 func splitCommand(command string) (head, args string) {

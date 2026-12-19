@@ -9,8 +9,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-
-	"github.com/umeabc/irohaiku-tg/internal/imageconv"
 )
 
 const (
@@ -572,9 +570,6 @@ func SaojiDownload(ctx context.Context, imgURL string) (string, []byte, error) {
 		return "", nil, err
 	}
 	data := resp.Body
-	if len(data) < 128 {
-		return "", nil, fmt.Errorf("图片下载失败（内容为空）")
-	}
 	path := Path(imgURL)
 	name := path
 	if i := strings.LastIndex(path, "/"); i >= 0 {
@@ -593,8 +588,7 @@ func SaojiDownload(ctx context.Context, imgURL string) (string, []byte, error) {
 	if !cosNameRe.MatchString(name) || !strings.Contains(name, ".") {
 		name = fmt.Sprintf("saoji_%d.%s", time.Now().Unix(), ext)
 	}
-	data, name = imageconv.Normalize(data, name)
-	return name, data, nil
+	return normalizeImage(ctx, data, name)
 }
 
 // detectImageExt sniffs the image format from its magic bytes.

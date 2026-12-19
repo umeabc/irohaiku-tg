@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"os/exec"
@@ -15,8 +16,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/umeabc/irohaiku-tg/internal/imageconv"
 )
 
 const (
@@ -46,43 +45,74 @@ func danbooruIsBlacklisted(tagString string) bool {
 // ---------------- seen store ----------------
 
 type seenStore struct {
-	mu     sync.Mutex
-	list   []int64
-	set    map[int64]struct{}
-	loaded bool
-	path   string
+	mu       sync.Mutex
+	list     []int64
+	set      map[int64]struct{}
+	pending  map[int64]struct{}
+	loaded   bool
+	readOnly bool
+	path     string
 }
 
 var danbooruSeen = &seenStore{path: filepath.Join("data", "danbooru_seen.json")}
 
-func (s *seenStore) load() {
-	if s.loaded {
-		return
-	}
-	s.set = map[int64]struct{}{}
+func (s *seenStore) load() error {
 	raw, err := os.ReadFile(s.path)
-	if err == nil {
-		var doc struct {
-			Seen []int64 `json:"seen"`
-		}
-		if json.Unmarshal(raw, &doc) == nil {
-			if len(doc.Seen) > DanbooruMaxSeen {
-				doc.Seen = doc.Seen[len(doc.Seen)-DanbooruMaxSeen:]
-			}
-			s.list = doc.Seen
-			for _, id := range s.list {
-				s.set[id] = struct{}{}
-			}
-		}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	s.loaded = true
+	if err != nil {
+		return err
+	}
+	var doc struct {
+		Seen []int64 `json:"seen"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return err
+	}
+	if len(doc.Seen) > DanbooruMaxSeen {
+		doc.Seen = doc.Seen[len(doc.Seen)-DanbooruMaxSeen:]
+	}
+	s.list = doc.Seen
+	for _, id := range s.list {
+		s.set[id] = struct{}{}
+	}
+	return nil
 }
 
-func (s *seenStore) remember(id int64) {
+// reserve checks completed and active downloads atomically. Pending IDs must
+// never be included in a snapshot written by another concurrent download.
+func (s *seenStore) reserve(id int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.load()
+	if !s.loaded {
+		s.set = make(map[int64]struct{})
+		s.pending = make(map[int64]struct{})
+		if err := s.load(); err != nil {
+			// Do not overwrite unreadable history with a new, empty store.
+			s.readOnly = true
+			slog.Warn("加载去重记录失败，本次运行仅在内存中去重", "path", s.path, "err", err)
+		}
+		s.loaded = true
+	}
 	if _, ok := s.set[id]; ok {
+		return false
+	}
+	if _, ok := s.pending[id]; ok {
+		return false
+	}
+	s.pending[id] = struct{}{}
+	return true
+}
+
+func (s *seenStore) finish(id int64, success bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.pending[id]; !ok {
+		return
+	}
+	delete(s.pending, id)
+	if !success {
 		return
 	}
 	s.list = append(s.list, id)
@@ -92,29 +122,29 @@ func (s *seenStore) remember(id int64) {
 		s.list = s.list[1:]
 		delete(s.set, old)
 	}
+	if !s.readOnly {
+		if err := s.save(); err != nil {
+			slog.Warn("保存去重记录失败", "path", s.path, "err", err)
+		}
+	}
+}
+
+func (s *seenStore) save() error {
 	doc := struct {
 		Seen []int64 `json:"seen"`
 	}{Seen: s.list}
 	buf, err := json.Marshal(doc)
 	if err != nil {
-		return
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
-		return
+		return err
 	}
 	tmp := s.path + ".tmp"
 	if err := os.WriteFile(tmp, buf, 0o644); err != nil {
-		return
+		return err
 	}
-	_ = os.Rename(tmp, s.path)
-}
-
-func (s *seenStore) has(id int64) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.load()
-	_, ok := s.set[id]
-	return ok
+	return os.Rename(tmp, s.path)
 }
 
 // ---------------- curl helpers ----------------
@@ -150,10 +180,6 @@ var (
 	danbooruAPIHTTP = regexp.MustCompile(`\n__HTTP__:(\d+)`)
 )
 
-func danbooruCurlJSON(ctx context.Context, rawurl string) ([]byte, error) {
-	return booruCurlJSON(ctx, "Danbooru", rawurl)
-}
-
 func booruCurlJSON(ctx context.Context, siteName, rawurl string) ([]byte, error) {
 	args := []string{
 		"-sS", "-A", DanbooruUA, "--max-time", "30",
@@ -162,6 +188,9 @@ func booruCurlJSON(ctx context.Context, siteName, rawurl string) ([]byte, error)
 		rawurl,
 	}
 	out, errb, rc := curlExec(ctx, args, 30*time.Second)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if rc != 0 {
 		detail := lastLine(errb)
 		if detail == "" {
@@ -194,24 +223,36 @@ func booruCurlJSON(ctx context.Context, siteName, rawurl string) ([]byte, error)
 	return []byte(body), nil
 }
 
-func danbooruCurlDownload(ctx context.Context, rawurl string) ([]byte, error) {
-	return booruCurlDownload(ctx, rawurl, DanbooruBase+"/")
-}
-
 func booruCurlDownload(ctx context.Context, rawurl, referer string) ([]byte, error) {
+	release, err := acquireDownload(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	// Keep stdout byte-for-byte identical to the image. With -s, stderr
+	// carries only curl's explicit write-out, even for a -f exit code of 22.
 	args := []string{
-		"-sS", "-A", DanbooruUA, "-f", "--max-time", "90",
+		"-q", "-s", "-f", "-g", "-A", DanbooruUA, "--max-time", "90",
 		"--max-filesize", strconv.Itoa(DanbooruMaxImageBytes),
 		"-H", "Referer: " + referer,
-		rawurl,
+		"-w", "%{stderr}%{http_code}", "--", rawurl,
 	}
-	out, errb, rc := curlExec(ctx, args, 90*time.Second)
+	out, status, rc := curlExec(ctx, args, 90*time.Second)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	code, err := strconv.Atoi(strings.TrimSpace(string(status)))
+	if err == nil && code != 0 && code != 200 {
+		return nil, &HTTPStatusError{Status: code}
+	}
+	if rc == 63 || len(out) > DanbooruMaxImageBytes {
+		return nil, errBooruImageTooLarge
+	}
 	if rc != 0 {
-		detail := lastLine(errb)
-		if detail == "" {
-			detail = fmt.Sprintf("图片下载失败（退出码 %d）", rc)
-		}
-		return nil, errors.New(detail)
+		return nil, fmt.Errorf("图片下载失败（curl 退出码 %d）", rc)
+	}
+	if code != 200 || err != nil {
+		return nil, errors.New("图片下载失败（未收到 HTTP 状态码）")
 	}
 	return out, nil
 }
@@ -230,17 +271,29 @@ type DanbooruPost struct {
 	Source          string `json:"source"`
 }
 
-var danbooruAPILock sync.Mutex
-var danbooruLastAPI time.Time
+// Keep one API request in flight per site and space starts by at least the
+// configured interval. A cancelled waiter never consumes a time slot.
+type booruGate struct {
+	busy chan struct{}
+	last time.Time
+}
 
-func danbooruAPIGet(ctx context.Context, rawurl string) ([]byte, error) {
-	danbooruAPILock.Lock()
-	defer danbooruAPILock.Unlock()
-	if wait := DanbooruAPIInterval - time.Since(danbooruLastAPI); wait > 0 {
+var danbooruAPI = booruGate{busy: make(chan struct{}, 1)}
+
+func (g *booruGate) get(ctx context.Context, interval time.Duration, site, rawurl string) ([]byte, error) {
+	release, err := acquireSlot(ctx, g.busy)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if wait := interval - time.Since(g.last); wait > 0 {
 		Sleep(ctx, wait)
 	}
-	danbooruLastAPI = time.Now()
-	return danbooruCurlJSON(ctx, rawurl)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	g.last = time.Now()
+	return booruCurlJSON(ctx, site, rawurl)
 }
 
 func danbooruRandomURL(tags []string, login, apiKey string) string {
@@ -253,13 +306,14 @@ func danbooruRandomURL(tags []string, login, apiKey string) string {
 	return DanbooruBase + "/posts/random.json?" + params.Encode()
 }
 
-// PickDanbooruPost picks a random unseen static-image post.
+// PickDanbooruPost reserves a random unseen post. Call DownloadDanbooruImage
+// for every successful pick, even on cancellation, to settle the reservation.
 func PickDanbooruPost(ctx context.Context, tags []string, login, apiKey string) (DanbooruPost, error) {
 	// NOTE: /posts/random.json rejects more than 2 search tags (HTTP 422), so the
 	// blacklist is applied locally after each random draw instead of via -tag.
 	rawurl := danbooruRandomURL(tags, login, apiKey)
 	for attempt := 0; attempt < 8; attempt++ {
-		body, err := danbooruAPIGet(ctx, rawurl)
+		body, err := danbooruAPI.get(ctx, DanbooruAPIInterval, "Danbooru", rawurl)
 		if err != nil {
 			return DanbooruPost{}, err
 		}
@@ -281,10 +335,9 @@ func PickDanbooruPost(ctx context.Context, tags []string, login, apiKey string) 
 		if danbooruIsBlacklisted(post.TagString) {
 			continue // 命中黑名单 tag，换一张
 		}
-		if danbooruSeen.has(post.ID) {
+		if !danbooruSeen.reserve(post.ID) {
 			continue
 		}
-		danbooruSeen.remember(post.ID)
 		return post, nil
 	}
 	return DanbooruPost{}, errors.New("连续抽到的图片都已获取过或不是静态图片，请稍后再试或换一批标签")
@@ -292,32 +345,46 @@ func PickDanbooruPost(ctx context.Context, tags []string, login, apiKey string) 
 
 // DownloadDanbooruImage downloads a post image into memory.
 func DownloadDanbooruImage(ctx context.Context, post DanbooruPost) (string, []byte, error) {
-	imgURL := post.LargeFileURL
-	if imgURL == "" {
-		imgURL = post.FileURL
+	return danbooruSeen.download(ctx, post.ID, "danbooru", DanbooruBase+"/", post.FileExt, post.LargeFileURL, post.FileURL)
+}
+
+// Prefer a redraw signal over transient errors when all candidates fail.
+// Do not join unrelated HTTP errors: errors.As would see only the first one.
+func preferDownloadError(prev, next error) error {
+	if IsHTTPNotFound(next) || !ShouldRedraw(prev) {
+		return next
 	}
-	if imgURL == "" {
-		return "", nil, errors.New("该帖子没有可用的图片地址")
-	}
-	data, err := danbooruCurlDownload(ctx, imgURL)
-	if err != nil {
-		if post.FileURL != "" && post.FileURL != imgURL {
-			data, err = danbooruCurlDownload(ctx, post.FileURL)
-		}
-		if err != nil {
-			return "", nil, err
-		}
-	}
-	if len(data) < 128 {
-		return "", nil, errors.New("图片下载失败（内容为空）")
-	}
-	ext := strings.ToLower(post.FileExt)
+	return prev
+}
+
+// Prefer the preview but allow a valid original to rescue a stale preview.
+func (s *seenStore) download(ctx context.Context, id int64, site, referer, ext, large, original string) (string, []byte, error) {
+	success := false
+	defer func() { s.finish(id, success) }()
 	if ext == "" {
 		ext = "jpg"
 	}
-	name := fmt.Sprintf("danbooru_%d.%s", post.ID, ext)
-	data, name = imageconv.Normalize(data, name)
-	return name, data, nil
+	name := fmt.Sprintf("%s_%d.%s", site, id, strings.ToLower(ext))
+	lastErr := errors.New("该帖子没有可用的图片地址")
+	for i, u := range []string{large, original} {
+		if u == "" || (i == 1 && u == large) {
+			continue
+		}
+		data, err := booruCurlDownload(ctx, u, referer)
+		if err == nil {
+			var filename string
+			filename, data, err = normalizeImage(ctx, data, name)
+			if err == nil {
+				success = true
+				return filename, data, nil
+			}
+		}
+		if ctx.Err() != nil {
+			return "", nil, ctx.Err()
+		}
+		lastErr = preferDownloadError(lastErr, err)
+	}
+	return "", nil, lastErr
 }
 
 // ---------------- text helpers ----------------

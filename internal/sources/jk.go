@@ -8,8 +8,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-
-	"github.com/umeabc/irohaiku-tg/internal/imageconv"
 )
 
 const (
@@ -121,17 +119,19 @@ func JkSourceOrder() []string {
 
 // JkPickFromSource picks an image URL from one specific /jk source.
 func JkPickFromSource(ctx context.Context, source string) (string, error) {
-	jkThrottle.wait(ctx)
 	var (
 		img string
 		err error
 	)
 	switch source {
 	case "cosz":
+		cosCozThrottle.wait(ctx)
 		img, err = jkFetchWP(ctx, CosCozBase, jkCoszHeaders, map[string]string{"categories": fmt.Sprintf("%d", JkCoszCat)})
 	case "yituyu":
+		yituyuThrottle.wait(ctx)
 		img, err = fetchYituyuURL(ctx, YituyuJkTag)
 	case "jkrs":
+		jkThrottle.wait(ctx)
 		img, err = jkFetchWP(ctx, JkrsBase, jkrsHeaders, map[string]string{"categories_exclude": fmt.Sprintf("%d", JkrsExcludeCat)})
 	default:
 		err = fmt.Errorf("未知来源 %s", source)
@@ -187,9 +187,6 @@ func JkDownload(ctx context.Context, imgURL string) (string, []byte, error) {
 		return "", nil, err
 	}
 	data := resp.Body
-	if len(data) < 128 {
-		return "", nil, fmt.Errorf("图片下载失败（内容为空）")
-	}
 	ext := strings.ToLower(ImageExt(imgURL))
 	if !IsImageExt(ext) {
 		ext = "jpg"
@@ -202,6 +199,5 @@ func JkDownload(ctx context.Context, imgURL string) (string, []byte, error) {
 	if !cosNameRe.MatchString(base) || !strings.Contains(base, ".") {
 		base = fmt.Sprintf("jk_%d.%s", time.Now().Unix(), ext)
 	}
-	data, base = imageconv.Normalize(data, base)
-	return base, data, nil
+	return normalizeImage(ctx, data, base)
 }

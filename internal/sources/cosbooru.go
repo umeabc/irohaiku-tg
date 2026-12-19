@@ -9,10 +9,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
-
-	"github.com/umeabc/irohaiku-tg/internal/imageconv"
 )
 
 const (
@@ -34,18 +31,7 @@ type CosbooruPost struct {
 	TagString       string `json:"tag_string"`
 }
 
-var cosbooruAPILock sync.Mutex
-var cosbooruLastAPI time.Time
-
-func cosbooruAPIGet(ctx context.Context, rawurl string) ([]byte, error) {
-	cosbooruAPILock.Lock()
-	defer cosbooruAPILock.Unlock()
-	if wait := CosbooruAPIInterval - time.Since(cosbooruLastAPI); wait > 0 {
-		Sleep(ctx, wait)
-	}
-	cosbooruLastAPI = time.Now()
-	return booruCurlJSON(ctx, "Cosbooru", rawurl)
-}
+var cosbooruAPI = booruGate{busy: make(chan struct{}, 1)}
 
 func cosbooruRandomURL(tags []string) string {
 	params := url.Values{}
@@ -53,12 +39,13 @@ func cosbooruRandomURL(tags []string) string {
 	return CosbooruBase + "/posts/random.json?" + params.Encode()
 }
 
-// PickCosbooruPost picks a random unseen static-image post.
+// PickCosbooruPost reserves a random unseen post. Call DownloadCosbooruImage
+// for every successful pick, even on cancellation, to settle the reservation.
 func PickCosbooruPost(ctx context.Context, tags []string) (CosbooruPost, error) {
 	// The blacklist is applied locally after each random draw (same as /danbooru).
 	rawurl := cosbooruRandomURL(tags)
 	for attempt := 0; attempt < 8; attempt++ {
-		body, err := cosbooruAPIGet(ctx, rawurl)
+		body, err := cosbooruAPI.get(ctx, CosbooruAPIInterval, "Cosbooru", rawurl)
 		if err != nil {
 			return CosbooruPost{}, err
 		}
@@ -80,10 +67,9 @@ func PickCosbooruPost(ctx context.Context, tags []string) (CosbooruPost, error) 
 		if danbooruIsBlacklisted(post.TagString) {
 			continue
 		}
-		if cosbooruSeen.has(post.ID) {
+		if !cosbooruSeen.reserve(post.ID) {
 			continue
 		}
-		cosbooruSeen.remember(post.ID)
 		return post, nil
 	}
 	return CosbooruPost{}, errors.New("连续抽到的图片都已获取过或不是静态图片，请稍后再试或换一批标签")
@@ -91,32 +77,7 @@ func PickCosbooruPost(ctx context.Context, tags []string) (CosbooruPost, error) 
 
 // DownloadCosbooruImage downloads a post image into memory.
 func DownloadCosbooruImage(ctx context.Context, post CosbooruPost) (string, []byte, error) {
-	imgURL := post.LargeFileURL
-	if imgURL == "" {
-		imgURL = post.FileURL
-	}
-	if imgURL == "" {
-		return "", nil, errors.New("该帖子没有可用的图片地址")
-	}
-	data, err := booruCurlDownload(ctx, imgURL, CosbooruBase+"/")
-	if err != nil {
-		if post.FileURL != "" && post.FileURL != imgURL {
-			data, err = booruCurlDownload(ctx, post.FileURL, CosbooruBase+"/")
-		}
-		if err != nil {
-			return "", nil, err
-		}
-	}
-	if len(data) < 128 {
-		return "", nil, errors.New("图片下载失败（内容为空）")
-	}
-	ext := strings.ToLower(post.FileExt)
-	if ext == "" {
-		ext = "jpg"
-	}
-	name := fmt.Sprintf("cosbooru_%d.%s", post.ID, ext)
-	data, name = imageconv.Normalize(data, name)
-	return name, data, nil
+	return cosbooruSeen.download(ctx, post.ID, "cosbooru", CosbooruBase+"/", post.FileExt, post.LargeFileURL, post.FileURL)
 }
 
 // BuildCosbooruCaption builds the caption shown with a Cosbooru image.

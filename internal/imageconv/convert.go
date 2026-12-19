@@ -6,6 +6,8 @@ package imageconv
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"image"
 	stddraw "image/draw"
 	_ "image/gif"
@@ -61,17 +63,90 @@ func ToJPEG(data []byte) ([]byte, bool) {
 	return encodeJPEG(img)
 }
 
-// Normalize converts data to JPEG when possible and forces name to use the
-// .jpg extension. JPEG/GIF data and unconvertible data are returned unchanged
-// with their original names.
-func Normalize(data []byte, name string) ([]byte, string) {
-	if isJPEG(data) || isGIF(data) {
-		return data, name
+var (
+	ErrInvalidImage = errors.New("下载内容不是有效图片")
+	ErrTooLarge     = errors.New("图片超过 2400 万像素，无法安全解码")
+	conversionSlots = make(chan struct{}, 2)
+)
+
+// Acquire bounds expensive image work across source downloads and Telegram.
+func Acquire(ctx context.Context) (func(), error) {
+	select {
+	case conversionSlots <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-conversionSlots
+			return nil, err
+		}
+		return func() { <-conversionSlots }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	if jpg, ok := ToJPEG(data); ok {
-		return jpg, JPEGName(name)
+}
+
+// CheckHeader is a cheap preflight for competing mirrors. The winning body
+// still has to pass Normalize before it can be sent to either frontend.
+func CheckHeader(data []byte) error {
+	var cfg image.Config
+	var err error
+	if isAVIF(data) {
+		cfg, err = avif.DecodeConfig(bytes.NewReader(data))
+	} else {
+		cfg, _, err = image.DecodeConfig(bytes.NewReader(data))
 	}
-	return data, name
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return ErrInvalidImage
+	}
+	if !validDimensions(cfg.Width, cfg.Height) {
+		return ErrTooLarge
+	}
+	return nil
+}
+
+// Normalize validates even pass-through formats. Never return an undecodable
+// HTTP response as a file, including when a CDN serves HTML with status 200.
+func Normalize(ctx context.Context, data []byte, name string) (string, []byte, error) {
+	release, err := Acquire(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	defer release()
+	if err := CheckHeader(data); err != nil {
+		return "", nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	var img image.Image
+	if isAVIF(data) {
+		img, err = avif.Decode(bytes.NewReader(data))
+	} else {
+		// Decode only the first frame of a GIF; do not expand the animation.
+		img, _, err = image.Decode(bytes.NewReader(data))
+	}
+	if err != nil {
+		return "", nil, ErrInvalidImage
+	}
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	switch {
+	case isGIF(data):
+		if !bytes.HasSuffix(bytes.TrimRight(data, " \r\n\t"), []byte{0x3b}) {
+			return "", nil, ErrInvalidImage
+		}
+		return strings.TrimSuffix(JPEGName(name), ".jpg") + ".gif", data, nil
+	case isJPEG(data):
+		return JPEGName(name), data, nil
+	default:
+		jpg, ok := encodeJPEG(img)
+		if !ok {
+			return "", nil, ErrInvalidImage
+		}
+		if err := ctx.Err(); err != nil {
+			return "", nil, err
+		}
+		return JPEGName(name), jpg, nil
+	}
 }
 
 // JPEGName replaces the extension of a filename with .jpg.
@@ -90,7 +165,7 @@ func validDimensions(w, h int) bool {
 	if w <= 0 || h <= 0 {
 		return false
 	}
-	return int64(w)*int64(h) <= maxConvertPixels
+	return w <= maxConvertPixels/h
 }
 
 func isAVIF(data []byte) bool {

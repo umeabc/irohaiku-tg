@@ -9,8 +9,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/umeabc/irohaiku-tg/internal/imageconv"
 )
 
 const (
@@ -119,12 +117,17 @@ type throttle struct {
 }
 
 func (t *throttle) wait(ctx context.Context) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if wait := t.min - time.Since(t.last); wait > 0 {
+	for ctx.Err() == nil {
+		t.mu.Lock()
+		wait := t.min - time.Since(t.last)
+		if wait <= 0 {
+			t.last = time.Now()
+			t.mu.Unlock()
+			return
+		}
+		t.mu.Unlock()
 		Sleep(ctx, wait)
 	}
-	t.last = time.Now()
 }
 
 var (
@@ -587,9 +590,6 @@ func CosDownload(ctx context.Context, imgURL string) (string, []byte, error) {
 		return "", nil, err
 	}
 	data := resp.Body
-	if len(data) < 128 {
-		return "", nil, fmt.Errorf("图片下载失败（内容为空）")
-	}
 	ext := strings.ToLower(ImageExt(imgURL))
 	if !IsImageExt(ext) {
 		ext = "jpg"
@@ -602,8 +602,7 @@ func CosDownload(ctx context.Context, imgURL string) (string, []byte, error) {
 	if !cosNameRe.MatchString(base) || !strings.Contains(base, ".") {
 		base = fmt.Sprintf("cos_%d.%s", time.Now().Unix(), ext)
 	}
-	data, base = imageconv.Normalize(data, base)
-	return base, data, nil
+	return normalizeImage(ctx, data, base)
 }
 
 // parseIntStr parses a non-negative integer.

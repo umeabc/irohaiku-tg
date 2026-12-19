@@ -4,7 +4,7 @@
 > 下文保留原 Python / NoneBot2 版的说明；命令、文案、菜单、spoiler、AstrBot 桥接协议与配置项二者保持一致。区别仅在于实现与内存：Go 版空闲约 8~16MB（cgroup 约 8MB），Python 版约 73~91MB。
 > Go 版结构：`cmd/irohaiku-bot`（入口）、`internal/core`（命令模型）、`internal/commands`（各命令）、`internal/sources`（各站点抓取/API）、`internal/telegram`（telebot 前端）、`internal/bridge`（AstrBot 桥接 HTTP）、`internal/config`（`.env` 解析）。
 >
-> 图片上传格式：所有下载到的图片在返回命令结果前统一经过 `internal/imageconv` 处理：JPEG 原样保留；**GIF 不转换**（不转 JPEG，Telegram 端作为动图发送；相册中会拆出单独发送）；PNG / WebP / AVIF / BMP / TIFF 等其它格式解码后转成 JPEG（透明背景铺白，质量 85）。无法解码或超过 2400 万像素的图片保持原样，由前端降级为文档发送；超过 Telegram 照片尺寸限制的 JPEG 会按比例缩放/补边。
+> Go 版以 [README 的获取策略](README.md#获取策略) 为准：先验证图片，再保留 JPEG / GIF 或转成 JPEG（透明背景铺白，质量 85）。无法解码或超过 2400 万像素则换图。Telegram 超限照片按比例缩放/补边；剧透媒体不回退到文档。下载并发上限 8，图片处理上限 2；每条多图命令并发获取最多 3 张（`/saoji` 2 张），按请求顺序整理。桥接的 85 秒预算包含排队时间。
 
 - Python 3.13 虚拟环境：`/opt/nonebot2/.venv`
 - 依赖：`nonebot2[httpx]`（2.5.0）、`nonebot-adapter-telegram`（0.1.0b21）
@@ -21,7 +21,7 @@
 - 隐藏命令（不在命令菜单和帮助中展示，直接输入仍可用）：`/help`、`/ping`（查看服务器运行状态，IP 已脱敏）、`/echo <文本>`、`/saoji`
 - `/danbooru`：从 Danbooru 随机获取一张图片并发送
   - 默认标签：`1girl rating:safe`
-  - `/danbooru <数量>`：一次发送多张（分开发，每张单独一条消息），如 `/danbooru 3`；单次 1~10 张，张与张之间间隔 1 秒
+  - `/danbooru <数量>`：一次发送多张（分开发，每张单独一条消息），如 `/danbooru 3`；单次 1~10 张，API 调用间隔至少 1 秒，下载校验成功才写入去重记录
   - `/danbooru <数量> <标签...>`：多张 + 自定义标签，如 `/danbooru 3 cat_ears`
   - `/danbooru <标签...>`：自定义标签（空格分隔），未写 `rating:` 时自动追加 `rating:safe`；例如 `/danbooru cat_ears blue_sky`、`/danbooru 1girl rating:explicit`
   - 消息内容：图片地址（帖子页）、画师标签、原图地址（Source）、原图直链
@@ -34,7 +34,7 @@
 
 - `/cosbooru`：从 [Cosbooru](https://cos.lycore.co) 随机获取一张图片并发送（功能同 `/danbooru`，但说明中不含 Source）
   - 默认标签：`1girl rating:safe`
-  - `/cosbooru <数量>`：一次发送多张（分开发，每张单独一条消息），如 `/cosbooru 3`；单次 1~10 张，张与张之间间隔 1 秒
+  - `/cosbooru <数量>`：一次发送多张（分开发，每张单独一条消息），如 `/cosbooru 3`；单次 1~10 张，API 调用间隔至少 1 秒，下载校验成功才写入去重记录
   - `/cosbooru <数量> <标签...>`、`/cosbooru <标签...>`：自定义标签（空格分隔，未写 `rating:` 时自动追加 `rating:safe`）
   - 消息内容：图片地址（`https://cos.lycore.co/posts/<id>`）、画师标签、原图直链；**不显示 Source**
   - 接口：Danbooru 兼容的 `/posts/random.json?tags=...`，无需登录；通过 curl 子进程访问
@@ -56,7 +56,7 @@ DANBOORU_API_KEY=你的APIKey
 - `/setu`：从 [Lolicon API v2](https://api.lolicon.app/setu/v2) 随机获取一张 Pixiv 图片并发送（一条消息）
   - 默认：`r18=0`（非 R18）、`aiType=1`（非 AI 作品）
   - `/setu r18 [标签...]`：加上 `r18` 参数即获取 R18 作品（等价于 `r18=1`）
-  - `/setu <数量> [r18] [标签...]`：可选的前置数量（1~9），如 `/setu 5`、`/setu 5 r18`（每张间隔 1 秒，逐张发送）
+  - `/setu <数量> [r18] [标签...]`：可选的前置数量（1~9），如 `/setu 5`、`/setu 5 r18`（逐张发送）
   - 消息内容：图片 + PID（跳转 `https://www.pixiv.net/artworks/<PID>`）+ 作者 UID（跳转 `https://www.pixiv.net/users/<UID>`）+ `#tag` 列表（空格分隔）
   - `/setu <标签...>`：按标签筛选（最多 3 个条件，AND；单个条件内可用 `|` 表示 OR），如 `/setu ブルーアーカイブ`
   - `/setu r18=1` / `/setu aiType=2`：也可显式覆盖默认值（r18 取 0/1/2 或 false/true；aiType 取 0/1/2，0 未知、1 非 AI、2 AI），例如 `/setu r18=1 aiType=2 <标签...>`
@@ -66,18 +66,18 @@ DANBOORU_API_KEY=你的APIKey
   - R18 图片会加 Telegram spoiler 遮罩
 
 - `/cos`：随机获取一张 cosplay 图片并发送（只发图片，无文字），**六来源均分权重（各 1/6）**：
-  - `/cos <数量>`：可选的前置数量（1~9），如 `/cos 9`；多张时合并为一条相册发送，每张间隔 1 秒；部分失败时附文字汇总；AstrBot 桥接调用忽略数量参数，始终只返回一张；相册发送前会自动修正超过 Telegram 图片尺寸限制的图片（缩放/补边，无法修正的以文档发送）
+  - `/cos <数量>`：可选的前置数量（1~9），如 `/cos 9`；多张时合并为一条相册发送；部分失败时附文字汇总；AstrBot 桥接调用忽略数量参数，始终只返回一张；相册发送前会自动修正超过 Telegram 图片尺寸限制的图片（缩放/补边，无法修正的以文档发送）
   - **JKAPI 半次元 cosplay**：[bcy_cos](https://jkapi.com/doc/bcy_cos.html)，返回 JSON 的 `content` 图片地址；优先请求 `https://d-hk-01.aaapi.top/api/bcy_cos`（该域名当前对该接口返回 404），失败回退主域名 `https://jkapi.com/api/bcy_cos`；参数名为 `apiKey`
   - **pandadiu.com**：抓取 COS 聚合分类（30 = 正片 31 + 场照 75）列表页随机页 → 随机帖子 → 帖子正文 `.con` 内随机图片；按站点建议限制抓取间隔≥1 秒；使用浏览器 UA + 3 次重试（跨境线路偶发超时）
   - **cosz.com**：通过 WordPress REST API（`/wp-json/wp/v2/posts?categories=3`，Cosplay 分类）取随机页 → 随机帖子 → 正文 `.rendered` 内的图片（过滤 `/thumb/`）；浏览器 UA + 3 次重试，抓取间隔≥1 秒
   - **a2cy.com**：抓取 `/acg/cos/` 分类列表（`index_N.html` 随机页）→ 随机文章（`/acg/cos/cosplay/...` 或 `/phone/list/cos/...`）→ 正文图库（`imgBox` / `cy_cosCon`）内随机一张本站图（`/d/file/`）；站点 DNS 在部分网络会返回不可达 CDN 节点，Go 版抓取时优先直连实测可达的边缘 IP（保留 SNI 校验），失败再回退系统 DNS；抓取间隔≥1 秒
   - **pangcy.net（胖次元）**：WordPress REST API（`/wp-json/wp/v2/posts?per_page=20&page=N&_fields=id,link,content,categories&categories_exclude=124`，排除 124 手办分类）取随机页 → 随机文章 → 正文 `content.rendered` 内随机图片（宿主 `pangcy.net` / `imgpanpan.vip` 且路径含 `/wp-content/uploads/`）；接口响应前带 PHP Warning HTML，解析时从第一个 `[` 起截取 JSON；抓取间隔≥1 秒
   - **yituyu.com（艺图语，tag 46 Cosplay）**：抓取 `/tag/46/` 列表（`/tag/46/pN/` 随机页，总页数首次探测后缓存 6 小时）→ 随机相册 `/gallery/<id>/` → 相册内初始加载的图库图片（`gallerypic` 内 `data-img` / `data-src`）→ 随机一张；图片 CDN 会校验 Referer（使用 `https://www.yituyu.com/gallery/`）且 DNS 轮询的部分 IP 在当前网络不可达，Go 版下载时按随机顺序逐个 IP 以短连接超时尝试（不并发连接同一站点，避免 CDN 限流）；抓取间隔≥1 秒
-  - 并发获取：按权重选出首选来源（成功则优先采用，保持来源权重）；其余来源在约 1.5 秒后并行作为备份启动，首选失败或超过预算（JKAPI 42 秒，其它 25 秒）时取首个成功备份；单张图片整体预算 50 秒；下载返回 HTTP 404 时自动重新抽一张（同一来源最多 3 次）；全部失败才报错
+  - 并发获取：按权重选择首选，约 1.5、4、8 秒分阶段启动备份，之后每 4 秒补一个，失败提前补位；首个备份成功即取消其余备份。首选失败或超过预算（JKAPI 42 秒，其它 25 秒）才取备份；单张总预算 50 秒。下载 404 或无效图片时重抽，同一来源最多 3 次。yituyu 图片跨命令串行，优先尝试 10 分钟内成功且 DNS 仍返回的 IP，每个 IP 最多 6 秒（含正文），总预算 20 秒。
   - 图片在内存中下载并上传，不落盘；发送失败时自动降级为文档发送
 
 - `/jk`：随机抓取一张 JK 图片发送（只发图片），**三来源均分权重（各 1/3）**：
-  - `/jk <数量>`：可选的前置数量（1~9），如 `/jk 9`；多张时合并为一条相册发送，每张间隔 1 秒；部分失败时附文字汇总；AstrBot 桥接调用忽略数量参数，始终只返回一张；相册发送前同样会修正超限图片
+  - `/jk <数量>`：可选的前置数量（1~9），如 `/jk 9`；多张时合并为一条相册发送；部分失败时附文字汇总；AstrBot 桥接调用忽略数量参数，始终只返回一张；相册发送前同样会修正超限图片
   - **cosz.com/jk**：WP REST API `/wp-json/wp/v2/posts?categories=4`（JK 分类 id=4）
   - **jk.rs**：WP REST API `/wp-json/wp/v2/posts?categories_exclude=2`（全站，排除 Anime 分类 id=2）
   - **yituyu.com（艺图语，tag 424 JK）**：同 `/cos` 的 yituyu 抓取逻辑，列表为 `/tag/424/`；相册初始图片随机一张，下载带 Referer 并支持多 IP 尝试
@@ -229,7 +229,7 @@ SAUCENAO_API_KEY=<你的 SauceNAO API Key>
 - Alpine（OpenRC）部署：`apk add nginx curl font-noto-cjk`；`alpine/irohaiku-tg.init` → `/etc/init.d/irohaiku-tg`（supervise-daemon 自动重启，日志 `/var/log/irohaiku-tg.log`）、`alpine/run.sh` → `/opt/irohaiku-tg/run.sh`（`GOMEMLIMIT=128MiB`）、`alpine/9-1-bridge.conf` → `/etc/nginx/http.d/9-1-bridge.conf`；`rc-update add nginx default && rc-update add irohaiku-tg default`。`font-noto-cjk` 是桥接 `/ip` 渲染 PNG 必需的。
 - 公网入口（仅 IPv6 的机器）：Cloudflare 橙云 + `9-1.basmc.org` 的 AAAA 记录指向 IPv6 源站，回源 `:8443` → nginx（证书 `/etc/ssl/acme/basmc.{crt,key}`，`*.basmc.org`）→ `127.0.0.1:8080`。这样 IPv4 客户端（含 AstrBot）可正常访问，入口 URL 不变。
 - `internal/commands` 返回结构化 `Result`（文本 / 图片），Telegram 前端与桥接前端共用同一套命令逻辑：
-  - Telegram 用 `gopkg.in/telebot.v4`：`/saoji` 始终 `HasSpoiler`，`/setu` R18 与 `/danbooru` rating `q`/`e` 加 spoiler；photo 发送失败降级为 document；命令菜单只注册 `/start /danbooru /setu /cos /jk /ip /imgsearch`。
+  - Telegram 用 `gopkg.in/telebot.v4`，HTTP 超时 90 秒。`/saoji` 始终 `HasSpoiler`，`/setu` R18 与两个 Booru 的 rating `q`/`e` 加 spoiler；剧透静图失败压缩重试一次，仍失败或剧透 GIF 失败只发提示，普通图片才回退为文档。命令菜单只注册 `/start /danbooru /cosbooru /setu /cos /jk /ip /imgsearch`。
   - `/imgsearch` 的三种触发方式（图片说明、回复图片、120 秒内发图）由 `internal/telegram` + `internal/commands/imgsearch.go` 处理。
 - AstrBot 桥接协议不变（`POST /astrbot_bridge/invoke`、`GET /astrbot_bridge/health`，端口 8080，Bearer Token / 命令白名单 / 错误码 / base64 图片与旧插件一致）；桥接调用 `/ip` 时用 `golang.org/x/image` + NotoSansCJK 渲染 PNG（字体缺失时降级文本）。
 - `/danbooru` 仍用 `curl` 子进程绕过 Cloudflare；`/setu` 优先直连 `i.pximg.net`（Referer `https://www.pixiv.net/`），失败回退 `i.pixiv.nl` / `i.pixiv.re` / `i.pixiv.cat` 镜像。

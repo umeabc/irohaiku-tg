@@ -83,7 +83,7 @@ func makeTestJPEG(t *testing.T, w, h int) []byte {
 func TestPrepareTelegramPhoto(t *testing.T) {
 	// Every non-JPEG format is converted to JPEG.
 	pngData := makeTestPNG(t, 200, 100)
-	out, ok := prepareTelegramPhoto(pngData)
+	out, ok := prepareTelegramPhoto(t.Context(), pngData, false)
 	if !ok {
 		t.Fatal("valid image should stay a photo")
 	}
@@ -97,14 +97,14 @@ func TestPrepareTelegramPhoto(t *testing.T) {
 
 	// JPEG within limits is passed through unchanged.
 	jpgData := makeTestJPEG(t, 200, 100)
-	out, ok = prepareTelegramPhoto(jpgData)
+	out, ok = prepareTelegramPhoto(t.Context(), jpgData, false)
 	if !ok || !bytes.Equal(out, jpgData) {
 		t.Error("valid JPEG bytes should be unchanged")
 	}
 
 	// 100x2100 (aspect ratio 21) exceeds Telegram's 20:1 limit.
 	tall := makeTestPNG(t, 100, 2100)
-	out, ok = prepareTelegramPhoto(tall)
+	out, ok = prepareTelegramPhoto(t.Context(), tall, false)
 	if !ok {
 		t.Fatal("tall image should be resizable")
 	}
@@ -116,14 +116,14 @@ func TestPrepareTelegramPhoto(t *testing.T) {
 		t.Errorf("resized image format=%s dims=%dx%d does not fit", format, cfg.Width, cfg.Height)
 	}
 
-	if _, ok := prepareTelegramPhoto([]byte("not an image")); ok {
+	if _, ok := prepareTelegramPhoto(t.Context(), []byte("not an image"), false); ok {
 		t.Error("garbage should not be accepted as photo")
 	}
 
 	// GIFs are not converted to JPEG (sent as animations by the Telegram frontend).
 	gifData, err := base64.StdEncoding.DecodeString("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
 	if err == nil {
-		if _, ok := prepareTelegramPhoto(gifData); ok {
+		if _, ok := prepareTelegramPhoto(t.Context(), gifData, false); ok {
 			t.Error("GIF should not be handled as a photo")
 		}
 	}

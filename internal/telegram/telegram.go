@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"net/http"
@@ -31,7 +32,8 @@ type Bot struct {
 
 // New creates the Telegram bot (does not start polling yet).
 func New(cfg *config.Config, disp *core.Dispatcher) (*Bot, error) {
-	client := &http.Client{}
+	// Allow headroom over 25s long polling, but never hang on an upload.
+	client := &http.Client{Timeout: 90 * time.Second}
 	if cfg.Proxy != "" {
 		proxyURL, err := url.Parse(cfg.Proxy)
 		if err != nil {
@@ -150,110 +152,132 @@ func (t *Bot) run(c tele.Context, in core.Input) {
 		slog.Error("command failed", "cmd", in.Command, "err", err)
 		return
 	}
-	t.sendResult(c, res, in)
+	t.sendResult(ctx, c, res, in)
 }
 
-func (t *Bot) sendResult(c tele.Context, res core.Result, in core.Input) {
+func (t *Bot) sendResult(ctx context.Context, c tele.Context, res core.Result, in core.Input) {
+	var prepared [][]byte
+	albumSent := false
 	if res.Album {
-		album := make(tele.Album, 0)
-		var rest []core.Item
-		var docs []core.Item
+		// telebot applies one parse mode to all album captions.
+		opts := &tele.SendOptions{ThreadID: in.ThreadID}
 		for _, item := range res.Items {
-			if item.Image != nil {
-				if imageconv.IsGIF(item.Image.Data) {
-					rest = append(rest, item)
-					continue
-				}
-				data, ok := prepareTelegramPhoto(item.Image.Data)
-				if !ok {
-					docs = append(docs, item)
-					continue
-				}
-				album = append(album, &tele.Photo{
-					File:       tele.FromReader(bytes.NewReader(data)),
-					Caption:    item.Text,
-					HasSpoiler: item.Spoiler,
-				})
-			} else {
-				rest = append(rest, item)
+			if item.Image != nil && item.HTML {
+				opts.ParseMode = tele.ModeHTML
+				break
 			}
 		}
+		prepared = make([][]byte, len(res.Items))
+		var album tele.Album
+		for i, item := range res.Items {
+			if item.Image == nil || imageconv.IsGIF(item.Image.Data) {
+				continue
+			}
+			data, ok := prepareTelegramPhoto(ctx, item.Image.Data, false)
+			if !ok {
+				continue
+			}
+			prepared[i] = data
+			if opts.ParseMode == tele.ModeHTML && !item.HTML {
+				item.Text = html.EscapeString(item.Text)
+			}
+			album = append(album, telegramPhoto(item, data))
+		}
 		if len(album) >= 2 {
-			opts := &tele.SendOptions{ThreadID: in.ThreadID}
 			if err := c.SendAlbum(album, opts); err == nil {
-				for _, item := range docs {
-					t.sendDocumentItem(c, item, in)
-				}
-				for _, item := range rest {
-					t.sendItem(c, item, in)
-				}
-				return
+				albumSent = true
 			} else {
 				slog.Warn("Telegram: 发送相册失败，改为逐条发送", "err", err)
 			}
 		}
 	}
-	for _, item := range res.Items {
-		t.sendItem(c, item, in)
+	for i, item := range res.Items {
+		var data []byte
+		if res.Album {
+			data = prepared[i]
+			if albumSent && data != nil {
+				continue
+			}
+		} else if item.Image != nil {
+			data, _ = prepareTelegramPhoto(ctx, item.Image.Data, false)
+		}
+		t.sendItem(ctx, c, item, in, data)
 	}
 }
 
-func (t *Bot) sendDocumentItem(c tele.Context, item core.Item, in core.Input) {
+func telegramPhoto(item core.Item, data []byte) *tele.Photo {
+	return &tele.Photo{
+		File:       tele.FromReader(bytes.NewReader(data)),
+		Caption:    item.Text,
+		HasSpoiler: item.Spoiler,
+	}
+}
+
+func itemOptions(item core.Item, in core.Input) *tele.SendOptions {
 	opts := &tele.SendOptions{ThreadID: in.ThreadID}
+	if item.HTML {
+		opts.ParseMode = tele.ModeHTML
+	}
+	return opts
+}
+
+func (t *Bot) sendDocumentItem(c tele.Context, item core.Item, in core.Input) {
+	// Telegram documents cannot hide their contents. Guard every fallback
+	// here, including rejected animations and photos omitted from an album.
+	if item.Spoiler {
+		if err := c.Send("剧透图片发送失败，为保留遮挡效果，未发送原文件。", &tele.SendOptions{ThreadID: in.ThreadID}); err != nil {
+			slog.Error("Telegram: 无法发送剧透图片失败提示", "err", err)
+		}
+		return
+	}
 	doc := &tele.Document{
 		File:     tele.FromReader(bytes.NewReader(item.Image.Data)),
 		Caption:  item.Text,
 		FileName: item.Image.Name,
 	}
-	if err := c.Send(doc, opts); err != nil {
+	if err := c.Send(doc, itemOptions(item, in)); err != nil {
 		slog.Error("Telegram: 发送文档失败", "err", err)
 	}
 }
 
-func (t *Bot) sendItem(c tele.Context, item core.Item, in core.Input) {
-	opts := &tele.SendOptions{ThreadID: in.ThreadID}
-	if item.HTML {
-		opts.ParseMode = tele.ModeHTML
+func (t *Bot) sendItem(ctx context.Context, c tele.Context, item core.Item, in core.Input, data []byte) {
+	opts := itemOptions(item, in)
+	if item.Image == nil {
+		if item.Text != "" {
+			if err := c.Send(item.Text, opts); err != nil {
+				slog.Error("Telegram: 发送文本失败", "err", err)
+			}
+		}
+		return
 	}
-	if item.Image != nil {
-		if imageconv.IsGIF(item.Image.Data) {
-			anim := &tele.Animation{
-				File:       tele.FromReader(bytes.NewReader(item.Image.Data)),
-				Caption:    item.Text,
-				HasSpoiler: item.Spoiler,
-			}
-			if err := c.Send(anim, opts); err == nil {
-				return
-			} else {
-				slog.Warn("Telegram: 发送动图失败，改用文档发送", "err", err)
-			}
-			t.sendDocumentItem(c, item, in)
-			return
-		}
-		data, ok := prepareTelegramPhoto(item.Image.Data)
-		if !ok {
-			t.sendDocumentItem(c, item, in)
-			return
-		}
-		photo := &tele.Photo{
-			File:       tele.FromReader(bytes.NewReader(data)),
+	if imageconv.IsGIF(item.Image.Data) {
+		anim := &tele.Animation{
+			File:       tele.FromReader(bytes.NewReader(item.Image.Data)),
 			Caption:    item.Text,
 			HasSpoiler: item.Spoiler,
 		}
-		if err := c.Send(photo, opts); err == nil {
+		if err := c.Send(anim, opts); err == nil {
 			return
 		} else {
-			slog.Warn("Telegram: 发送图片失败，改用文档发送", "err", err)
+			slog.Warn("Telegram: 发送动图失败", "err", err)
 		}
-		t.sendDocumentItem(c, item, in)
-		return
+	} else if data != nil {
+		if err := c.Send(telegramPhoto(item, data), opts); err == nil {
+			return
+		} else {
+			slog.Warn("Telegram: 发送图片失败", "err", err)
+		}
+		if item.Spoiler {
+			if smaller, ok := prepareTelegramPhoto(ctx, data, true); ok {
+				if err := c.Send(telegramPhoto(item, smaller), opts); err == nil {
+					return
+				} else {
+					slog.Warn("Telegram: 重发压缩剧透图片失败", "err", err)
+				}
+			}
+		}
 	}
-	if item.Text == "" {
-		return
-	}
-	if err := c.Send(item.Text, opts); err != nil {
-		slog.Error("Telegram: 发送文本失败", "err", err)
-	}
+	t.sendDocumentItem(c, item, in)
 }
 
 // ---------------- imgsearch helpers ----------------
@@ -366,7 +390,7 @@ func (t *Bot) onMedia(c tele.Context) error {
 	defer cancel()
 	res, handled := commands.ImgsearchPending(ctx, t.cfg, in)
 	if handled {
-		t.sendResult(c, res, in)
+		t.sendResult(ctx, c, res, in)
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"bytes"
+	"context"
 	"image"
 	stddraw "image/draw"
 	"image/jpeg"
@@ -88,39 +89,55 @@ func telegramPhotoTarget(w, h int) (int, int, bool) {
 	return outW, outH, true
 }
 
-// prepareTelegramPhoto converts the image to JPEG (via imageconv) and makes it
-// fit Telegram's photo dimensions. It returns the JPEG bytes, or ok=false when
-// the data cannot be decoded and should be sent as a document instead.
-func prepareTelegramPhoto(data []byte) ([]byte, bool) {
+// prepareTelegramPhoto shares the decode/scale budget with the source layer.
+// A retry takes the previously prepared JPEG, not the original source image.
+func prepareTelegramPhoto(ctx context.Context, data []byte, retry bool) ([]byte, bool) {
 	if imageconv.IsGIF(data) {
 		// GIFs are sent as animations instead of being converted to JPEG.
 		return nil, false
 	}
-	jpg, ok := imageconv.ToJPEG(data)
-	if !ok {
-		return nil, false
-	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(jpg))
+	release, err := imageconv.Acquire(ctx)
 	if err != nil {
 		return nil, false
 	}
-	if photoFitsTelegram(cfg.Width, cfg.Height) {
+	defer release()
+	jpg, ok := imageconv.ToJPEG(data)
+	if !ok || ctx.Err() != nil {
+		return nil, false
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(jpg))
+	if err != nil {
+		return nil, false
+	}
+	if !retry && photoFitsTelegram(cfg.Width, cfg.Height) && len(jpg) <= maxTelegramFileBytes {
 		return jpg, true
+	}
+	if int64(cfg.Width)*int64(cfg.Height) > telegramPhotoMaxPixels {
+		return nil, false
 	}
 	outW, outH, ok := telegramPhotoTarget(cfg.Width, cfg.Height)
 	if !ok {
 		return nil, false
 	}
-	src, _, err := image.Decode(bytes.NewReader(jpg))
-	if err != nil {
+	quality := 85
+	if retry || len(jpg) > maxTelegramFileBytes {
+		// Round the shorter side up to keep the aspect ratio within 20:1.
+		side := max(outW, outH)
+		target := min(1280, (side+1)/2)
+		outW = (outW*target + side - 1) / side
+		outH = (outH*target + side - 1) / side
+		quality = 72
+	}
+	src, err := jpeg.Decode(bytes.NewReader(jpg))
+	if err != nil || ctx.Err() != nil {
 		return nil, false
 	}
-	return encodeTelegramJPEG(src, outW, outH)
+	return encodeTelegramJPEG(src, outW, outH, quality)
 }
 
 // encodeTelegramJPEG scales src to fit inside outW x outH (preserving aspect
 // ratio, white padding for extreme ratios) and encodes it as JPEG.
-func encodeTelegramJPEG(src image.Image, outW, outH int) ([]byte, bool) {
+func encodeTelegramJPEG(src image.Image, outW, outH, quality int) ([]byte, bool) {
 	canvas := image.NewRGBA(image.Rect(0, 0, outW, outH))
 	stddraw.Draw(canvas, canvas.Bounds(), image.White, image.Point{}, stddraw.Src)
 
@@ -150,7 +167,7 @@ func encodeTelegramJPEG(src image.Image, outW, outH int) ([]byte, bool) {
 	xdraw.ApproxBiLinear.Scale(canvas, image.Rect(x0, y0, x0+cw, y0+ch), src, src.Bounds(), xdraw.Over, nil)
 
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, canvas, &jpeg.Options{Quality: 85}); err != nil {
+	if err := jpeg.Encode(&buf, canvas, &jpeg.Options{Quality: quality}); err != nil {
 		return nil, false
 	}
 	return buf.Bytes(), true

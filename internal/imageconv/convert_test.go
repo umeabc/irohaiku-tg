@@ -2,7 +2,9 @@ package imageconv
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"errors"
 	"image"
 	"image/color"
 	"image/gif"
@@ -145,7 +147,10 @@ func TestNormalize(t *testing.T) {
 	if err := png.Encode(&buf, makeImg(16, 16)); err != nil {
 		t.Fatal(err)
 	}
-	data, name := Normalize(buf.Bytes(), "shot.png")
+	name, data, err := Normalize(t.Context(), buf.Bytes(), "shot.png")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if name != "shot.jpg" {
 		t.Errorf("name = %q; want shot.jpg", name)
 	}
@@ -153,17 +158,42 @@ func TestNormalize(t *testing.T) {
 		t.Errorf("data format = %s err = %v; want jpeg", format, err)
 	}
 	orig := []byte("garbage")
-	data, name = Normalize(orig, "x.webp")
-	if name != "x.webp" || !bytes.Equal(data, orig) {
-		t.Error("unconvertible data should be returned unchanged")
+	name, data, err = Normalize(t.Context(), orig, "x.webp")
+	if name != "" || data != nil || !errors.Is(err, ErrInvalidImage) {
+		t.Error("non-image must not be returned as a file")
 	}
 
 	// GIF keeps its format and file name.
 	gifData, err := base64.StdEncoding.DecodeString("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
 	if err == nil {
-		data, name = Normalize(gifData, "anim.gif")
-		if name != "anim.gif" || !bytes.Equal(data, gifData) {
+		name, data, err = Normalize(t.Context(), gifData, "anim.gif")
+		if err != nil || name != "anim.gif" || !bytes.Equal(data, gifData) {
 			t.Errorf("GIF should be unchanged: name=%q", name)
 		}
+	}
+}
+
+func TestNormalizeRejectsTruncatedJPEG(t *testing.T) {
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, makeImg(80, 80), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Normalize(t.Context(), buf.Bytes()[:buf.Len()-10], "x.jpg"); !errors.Is(err, ErrInvalidImage) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestConversionLimit(t *testing.T) {
+	for range 2 {
+		release, err := Acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := Normalize(ctx, nil, "x.jpg"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
 	}
 }

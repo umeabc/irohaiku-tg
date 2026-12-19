@@ -36,10 +36,10 @@ func parseCountPrefix(text string) (int, string, error) {
 	return 1, text, nil
 }
 
-// parseMediaCount parses the optional count prefix for /cos and /jk.
-// Calls from the AstrBot bridge ignore any count argument and return 1 image.
+// The bridge restricts /cos and /jk to one image. The hidden /saoji command
+// uses the regular count parser regardless of the frontend.
 func parseMediaCount(in core.Input) (int, error) {
-	if in.Bridge {
+	if in.Bridge && !strings.EqualFold(in.Command, "saoji") {
 		return 1, nil
 	}
 	count, _, err := parseCountPrefix(in.Args)
