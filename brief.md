@@ -3,6 +3,8 @@
 > **Go 版（当前部署）**：`cmd/irohaiku-bot` 使用 Go + telebot v4 重写，部署目录 `/opt/irohaiku-tg`，systemd unit `irohaiku-tg.service`，`.env` 变量与下文完全一致。构建：`go build -tags nodynamic -trimpath -ldflags "-s -w" -o irohaiku-bot ./cmd/irohaiku-bot`（`nodynamic` 让 AVIF 解码走纯 Go WASM 路径，避免 purego 在 Linux 上依赖 glibc 的 libdl；Alpine 必须带此 tag）。
 > 下文保留原 Python / NoneBot2 版的说明；命令、文案、菜单、spoiler、AstrBot 桥接协议与配置项二者保持一致。区别仅在于实现与内存：Go 版空闲约 8~16MB（cgroup 约 8MB），Python 版约 73~91MB。
 > Go 版结构：`cmd/irohaiku-bot`（入口）、`internal/core`（命令模型）、`internal/commands`（各命令）、`internal/sources`（各站点抓取/API）、`internal/telegram`（telebot 前端）、`internal/bridge`（AstrBot 桥接 HTTP）、`internal/config`（`.env` 解析）。
+>
+> 图片上传格式：所有下载到的图片在返回命令结果前统一经过 `internal/imageconv` 处理：JPEG 原样保留；**GIF 不转换**（不转 JPEG，Telegram 端作为动图发送；相册中会拆出单独发送）；PNG / WebP / AVIF / BMP / TIFF 等其它格式解码后转成 JPEG（透明背景铺白，质量 85）。无法解码或超过 2400 万像素的图片保持原样，由前端降级为文档发送；超过 Telegram 照片尺寸限制的 JPEG 会按比例缩放/补边。
 
 - Python 3.13 虚拟环境：`/opt/nonebot2/.venv`
 - 依赖：`nonebot2[httpx]`（2.5.0）、`nonebot-adapter-telegram`（0.1.0b21）

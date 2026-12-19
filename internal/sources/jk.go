@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/umeabc/irohaiku-tg/internal/imageconv"
 )
 
 const (
@@ -184,5 +186,6 @@ func JkDownload(ctx context.Context, imgURL string) (string, []byte, error) {
 	if !cosNameRe.MatchString(base) || !strings.Contains(base, ".") {
 		base = fmt.Sprintf("jk_%d.%s", time.Now().Unix(), ext)
 	}
+	data, base = imageconv.Normalize(data, base)
 	return base, data, nil
 }

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/umeabc/irohaiku-tg/internal/imageconv"
 )
 
 const (
@@ -584,6 +586,7 @@ func CosDownload(ctx context.Context, imgURL string) (string, []byte, error) {
 	if !cosNameRe.MatchString(base) || !strings.Contains(base, ".") {
 		base = fmt.Sprintf("cos_%d.%s", time.Now().Unix(), ext)
 	}
+	data, base = imageconv.Normalize(data, base)
 	return base, data, nil
 }
 

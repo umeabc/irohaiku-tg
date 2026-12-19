@@ -17,6 +17,7 @@ import (
 	"github.com/umeabc/irohaiku-tg/internal/commands"
 	"github.com/umeabc/irohaiku-tg/internal/config"
 	"github.com/umeabc/irohaiku-tg/internal/core"
+	"github.com/umeabc/irohaiku-tg/internal/imageconv"
 )
 
 const maxTelegramFileBytes = 10 * 1024 * 1024
@@ -159,7 +160,11 @@ func (t *Bot) sendResult(c tele.Context, res core.Result, in core.Input) {
 		var docs []core.Item
 		for _, item := range res.Items {
 			if item.Image != nil {
-				data, ok := prepareTelegramAlbumPhoto(item.Image.Data)
+				if imageconv.IsGIF(item.Image.Data) {
+					rest = append(rest, item)
+					continue
+				}
+				data, ok := prepareTelegramPhoto(item.Image.Data)
 				if !ok {
 					docs = append(docs, item)
 					continue
@@ -211,6 +216,20 @@ func (t *Bot) sendItem(c tele.Context, item core.Item, in core.Input) {
 		opts.ParseMode = tele.ModeHTML
 	}
 	if item.Image != nil {
+		if imageconv.IsGIF(item.Image.Data) {
+			anim := &tele.Animation{
+				File:       tele.FromReader(bytes.NewReader(item.Image.Data)),
+				Caption:    item.Text,
+				HasSpoiler: item.Spoiler,
+			}
+			if err := c.Send(anim, opts); err == nil {
+				return
+			} else {
+				slog.Warn("Telegram: 发送动图失败，改用文档发送", "err", err)
+			}
+			t.sendDocumentItem(c, item, in)
+			return
+		}
 		data, ok := prepareTelegramPhoto(item.Image.Data)
 		if !ok {
 			t.sendDocumentItem(c, item, in)

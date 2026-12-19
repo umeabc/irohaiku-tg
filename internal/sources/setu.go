@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/umeabc/irohaiku-tg/internal/imageconv"
 )
 
 const SetuCaptionMax = 1024
@@ -255,7 +257,9 @@ func DownloadSetuImage(ctx context.Context, post *SetuItem) (string, []byte, err
 				if ext == "" || !IsImageExt(ext) {
 					ext = "jpg"
 				}
-				return fmt.Sprintf("setu_%d.%s", post.PID, ext), data, nil
+				name := fmt.Sprintf("setu_%d.%s", post.PID, ext)
+				data, name = imageconv.Normalize(data, name)
+				return name, data, nil
 			}
 			lastErr = fmt.Sprintf("图片下载失败：%v", err)
 		}
@@ -268,7 +272,9 @@ func DownloadSetuImage(ctx context.Context, post *SetuItem) (string, []byte, err
 		if ext == "" || !IsImageExt(ext) {
 			ext = "jpg"
 		}
-		return fmt.Sprintf("setu_%d.%s", post.PID, ext), data, nil
+		name := fmt.Sprintf("setu_%d.%s", post.PID, ext)
+		data, name = imageconv.Normalize(data, name)
+		return name, data, nil
 	}
 	return "", nil, errors.New(lastErr)
 }

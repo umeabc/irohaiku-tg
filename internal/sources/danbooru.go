@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/umeabc/irohaiku-tg/internal/imageconv"
 )
 
 const (
@@ -313,7 +315,9 @@ func DownloadDanbooruImage(ctx context.Context, post DanbooruPost) (string, []by
 	if ext == "" {
 		ext = "jpg"
 	}
-	return fmt.Sprintf("danbooru_%d.%s", post.ID, ext), data, nil
+	name := fmt.Sprintf("danbooru_%d.%s", post.ID, ext)
+	data, name = imageconv.Normalize(data, name)
+	return name, data, nil
 }
 
 // ---------------- text helpers ----------------

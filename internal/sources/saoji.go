@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/umeabc/irohaiku-tg/internal/imageconv"
 )
 
 const (
@@ -575,6 +577,7 @@ func SaojiDownload(ctx context.Context, imgURL string) (string, []byte, error) {
 	if !cosNameRe.MatchString(name) || !strings.Contains(name, ".") {
 		name = fmt.Sprintf("saoji_%d.%s", time.Now().Unix(), ext)
 	}
+	data, name = imageconv.Normalize(data, name)
 	return name, data, nil
 }
 

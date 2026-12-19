@@ -5,10 +5,9 @@ import (
 	"encoding/base64"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"testing"
-
-	"github.com/gen2brain/avif"
 )
 
 func TestPhotoFitsTelegram(t *testing.T) {
@@ -53,29 +52,54 @@ func TestTelegramPhotoTarget(t *testing.T) {
 	}
 }
 
-func makeTestPNG(t *testing.T, w, h int) []byte {
-	t.Helper()
+func makeTestRGBA(w, h int) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
 			img.SetRGBA(x, y, color.RGBA{uint8(x), uint8(y), 128, 255})
 		}
 	}
+	return img
+}
+
+func makeTestPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
+	if err := png.Encode(&buf, makeTestRGBA(w, h)); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func makeTestJPEG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, makeTestRGBA(w, h), &jpeg.Options{Quality: 85}); err != nil {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
 }
 
 func TestPrepareTelegramPhoto(t *testing.T) {
-	valid := makeTestPNG(t, 200, 100)
-	out, ok := prepareTelegramPhoto(valid)
+	// Every non-JPEG format is converted to JPEG.
+	pngData := makeTestPNG(t, 200, 100)
+	out, ok := prepareTelegramPhoto(pngData)
 	if !ok {
 		t.Fatal("valid image should stay a photo")
 	}
-	if !bytes.Equal(out, valid) {
-		t.Error("valid image bytes should be unchanged")
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(out))
+	if err != nil {
+		t.Fatalf("decode converted image: %v", err)
+	}
+	if format != "jpeg" || cfg.Width != 200 || cfg.Height != 100 {
+		t.Errorf("PNG converted to %s %dx%d; want jpeg 200x100", format, cfg.Width, cfg.Height)
+	}
+
+	// JPEG within limits is passed through unchanged.
+	jpgData := makeTestJPEG(t, 200, 100)
+	out, ok = prepareTelegramPhoto(jpgData)
+	if !ok || !bytes.Equal(out, jpgData) {
+		t.Error("valid JPEG bytes should be unchanged")
 	}
 
 	// 100x2100 (aspect ratio 21) exceeds Telegram's 20:1 limit.
@@ -84,7 +108,7 @@ func TestPrepareTelegramPhoto(t *testing.T) {
 	if !ok {
 		t.Fatal("tall image should be resizable")
 	}
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(out))
+	cfg, format, err = image.DecodeConfig(bytes.NewReader(out))
 	if err != nil {
 		t.Fatalf("decode resized image: %v", err)
 	}
@@ -95,67 +119,12 @@ func TestPrepareTelegramPhoto(t *testing.T) {
 	if _, ok := prepareTelegramPhoto([]byte("not an image")); ok {
 		t.Error("garbage should not be accepted as photo")
 	}
-}
 
-func TestPrepareTelegramPhotoConvertsAVIF(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, 64, 48))
-	for y := 0; y < 48; y++ {
-		for x := 0; x < 64; x++ {
-			img.SetRGBA(x, y, color.RGBA{uint8(x * 4), uint8(y * 5), 100, 255})
+	// GIFs are not converted to JPEG (sent as animations by the Telegram frontend).
+	gifData, err := base64.StdEncoding.DecodeString("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+	if err == nil {
+		if _, ok := prepareTelegramPhoto(gifData); ok {
+			t.Error("GIF should not be handled as a photo")
 		}
-	}
-	var buf bytes.Buffer
-	if err := avif.Encode(&buf, img, avif.Options{Quality: 60, Speed: 8}); err != nil {
-		t.Skipf("avif encode unavailable: %v", err)
-	}
-	data := buf.Bytes()
-	if !isAVIF(data) {
-		t.Fatalf("encoded data not detected as AVIF: %x", data[:min(len(data), 16)])
-	}
-	out, ok := prepareTelegramPhoto(data)
-	if !ok {
-		t.Fatal("AVIF should be transcoded")
-	}
-	if isAVIF(out) {
-		t.Error("transcoded photo is still AVIF")
-	}
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(out))
-	if err != nil {
-		t.Fatalf("decode transcoded photo: %v", err)
-	}
-	if format != "jpeg" || cfg.Width != 64 || cfg.Height != 48 {
-		t.Errorf("transcoded = %s %dx%d; want jpeg 64x48", format, cfg.Width, cfg.Height)
-	}
-}
-
-func TestPrepareTelegramAlbumPhotoConvertsWebP(t *testing.T) {
-	// 32x24 WebP generated with Pillow.
-	data, err := base64.StdEncoding.DecodeString("UklGRkQAAABXRUJQVlA4IDgAAAAQAwCdASogABgAPp1In0slpCKhqAgAsBOJZQDA3BapagAA/uiLHO1bH2ff3Q8odii809sV9oAAAA==")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !isWebP(data) {
-		t.Fatal("fixture is not WebP")
-	}
-	out, ok := prepareTelegramAlbumPhoto(data)
-	if !ok {
-		t.Fatal("WebP should be transcoded for albums")
-	}
-	if isWebP(out) {
-		t.Error("album photo is still WebP")
-	}
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(out))
-	if err != nil {
-		t.Fatalf("decode album photo: %v", err)
-	}
-	if format != "jpeg" || cfg.Width != 32 || cfg.Height != 24 {
-		t.Errorf("album photo = %s %dx%d; want jpeg 32x24", format, cfg.Width, cfg.Height)
-	}
-	single, ok := prepareTelegramPhoto(data)
-	if !ok {
-		t.Fatal("single WebP should remain valid")
-	}
-	if !isWebP(single) {
-		t.Error("single WebP should not be transcoded")
 	}
 }

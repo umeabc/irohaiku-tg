@@ -5,14 +5,11 @@ import (
 	"image"
 	stddraw "image/draw"
 	"image/jpeg"
-	_ "image/png"
 	"math"
-	"strings"
 
-	"github.com/gen2brain/avif"
 	xdraw "golang.org/x/image/draw"
-	_ "golang.org/x/image/webp"
-	_ "image/gif"
+
+	"github.com/umeabc/irohaiku-tg/internal/imageconv"
 )
 
 const (
@@ -91,74 +88,30 @@ func telegramPhotoTarget(w, h int) (int, int, bool) {
 	return outW, outH, true
 }
 
-// isAVIF reports whether data looks like an AVIF image (ISOBMFF ftyp with an
-// avif/avis brand). Telegram does not accept AVIF photos, so they are always
-// transcoded to JPEG before upload.
-func isAVIF(data []byte) bool {
-	if len(data) < 16 || string(data[4:8]) != "ftyp" {
-		return false
-	}
-	head := data[8:min(len(data), 64)]
-	return strings.Contains(string(head), "avif") || strings.Contains(string(head), "avis")
-}
-
-// isWebP reports whether data is a RIFF/WEBP image.
-func isWebP(data []byte) bool {
-	return len(data) >= 12 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WEBP"
-}
-
-// prepareTelegramPhoto inspects image bytes and makes them acceptable as a
-// Telegram photo. It returns the original bytes when no change is needed,
-// a JPEG copy (transcoded for AVIF or scaled/padded when dimensions violate
-// Telegram's limits), or ok=false when the image should be sent as a document.
+// prepareTelegramPhoto converts the image to JPEG (via imageconv) and makes it
+// fit Telegram's photo dimensions. It returns the JPEG bytes, or ok=false when
+// the data cannot be decoded and should be sent as a document instead.
 func prepareTelegramPhoto(data []byte) ([]byte, bool) {
-	return prepareTelegramPhotoMode(data, false)
-}
-
-// prepareTelegramAlbumPhoto is like prepareTelegramPhoto but additionally
-// transcodes WebP to JPEG. Telegram's sendMediaGroup is stricter about photo
-// formats than sendPhoto and rejects WebP album entries in practice.
-func prepareTelegramAlbumPhoto(data []byte) ([]byte, bool) {
-	return prepareTelegramPhotoMode(data, true)
-}
-
-func prepareTelegramPhotoMode(data []byte, transcodeWebP bool) ([]byte, bool) {
-	if isAVIF(data) {
-		src, err := avif.Decode(bytes.NewReader(data))
-		if err != nil {
-			return nil, false
-		}
-		w, h := src.Bounds().Dx(), src.Bounds().Dy()
-		outW, outH, ok := telegramPhotoTarget(w, h)
-		if !ok {
-			return nil, false
-		}
-		return encodeTelegramJPEG(src, outW, outH)
+	if imageconv.IsGIF(data) {
+		// GIFs are sent as animations instead of being converted to JPEG.
+		return nil, false
 	}
-	if transcodeWebP && isWebP(data) {
-		src, _, err := image.Decode(bytes.NewReader(data))
-		if err != nil {
-			return nil, false
-		}
-		w, h := src.Bounds().Dx(), src.Bounds().Dy()
-		outW, outH, ok := telegramPhotoTarget(w, h)
-		if !ok {
-			return nil, false
-		}
-		return encodeTelegramJPEG(src, outW, outH)
+	jpg, ok := imageconv.ToJPEG(data)
+	if !ok {
+		return nil, false
 	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(jpg))
 	if err != nil {
 		return nil, false
 	}
 	if photoFitsTelegram(cfg.Width, cfg.Height) {
-		return data, true
+		return jpg, true
 	}
 	outW, outH, ok := telegramPhotoTarget(cfg.Width, cfg.Height)
 	if !ok {
 		return nil, false
 	}
-	src, _, err := image.Decode(bytes.NewReader(data))
+	src, _, err := image.Decode(bytes.NewReader(jpg))
 	if err != nil {
 		return nil, false
 	}

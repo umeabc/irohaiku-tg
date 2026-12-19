@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/umeabc/irohaiku-tg/internal/imageconv"
 )
 
 const (
@@ -112,7 +114,9 @@ func DownloadCosbooruImage(ctx context.Context, post CosbooruPost) (string, []by
 	if ext == "" {
 		ext = "jpg"
 	}
-	return fmt.Sprintf("cosbooru_%d.%s", post.ID, ext), data, nil
+	name := fmt.Sprintf("cosbooru_%d.%s", post.ID, ext)
+	data, name = imageconv.Normalize(data, name)
+	return name, data, nil
 }
 
 // BuildCosbooruCaption builds the caption shown with a Cosbooru image.

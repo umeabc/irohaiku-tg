@@ -21,6 +21,8 @@ irohaiku_bot：Telegram 图片 / 查询机器人，使用 **Go + telebot v4** �
 
 `/setu`、`/saoji`、`/cos`、`/jk` 支持前置数量（1~9）：`/setu 5`、`/setu 5 r18`、`/saoji 5`、`/cos 9`、`/jk 9`；`/saoji`、`/cos`、`/jk` 多张时合并为一条相册发送（发送前会修正超过 Telegram 图片尺寸限制的图片）。AstrBot 桥接调用 `/cos`、`/jk` 时忽略数量参数，始终只返回一张。
 
+图片上传格式：所有下载到的图片统一处理（JPEG 原样保留；**GIF 不转换**，Telegram 端作为动图发送；PNG / WebP / AVIF / BMP / TIFF 等其它格式解码后转成 JPEG，透明背景铺白，质量 85）。超过 Telegram 照片尺寸限制的 JPEG 会按比例缩放/补边。
+
 ## 构建
 
 需要 Go 1.22+：
