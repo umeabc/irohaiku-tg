@@ -619,6 +619,37 @@ def _image_headers(url: str) -> dict[str, str]:
     return GIRLATLAS_IMAGE_HEADERS
 
 
+try:  # Pillow 可选：缺失时保持原样
+    from PIL import Image as _PILImage
+except Exception:  # noqa: BLE001
+    _PILImage = None
+
+
+def to_jpeg(data: bytes, filename: str) -> tuple[str, bytes]:
+    """JPEG 原样返回；GIF 不转换；其余格式解码后转 JPEG（透明铺白）。"""
+    if data[:3] == b"\xff\xd8\xff" or data[:6] in (b"GIF87a", b"GIF89a"):
+        return filename, data
+    if _PILImage is None:
+        return filename, data
+    try:
+        import io
+
+        with _PILImage.open(io.BytesIO(data)) as im:
+            if im.mode in ("RGBA", "LA", "P"):
+                rgba = im.convert("RGBA")
+                bg = _PILImage.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[-1])
+                out_im = bg
+            else:
+                out_im = im.convert("RGB")
+            out = io.BytesIO()
+            out_im.save(out, format="JPEG", quality=85)
+        stem = filename.rsplit(".", 1)[0] if "." in filename else filename
+        return stem + ".jpg", out.getvalue()
+    except Exception:  # noqa: BLE001
+        return filename, data
+
+
 async def download_image(url: str) -> tuple[str, bytes]:
     async with httpx.AsyncClient(timeout=IMAGE_TIMEOUT, follow_redirects=True) as client:
         resp = await _get(
@@ -636,7 +667,7 @@ async def download_image(url: str) -> tuple[str, bytes]:
         basename = f"saoji_{int(time.time())}.{ext}"
     else:
         basename = name
-    return basename, data
+    return to_jpeg(data, basename)
 
 
 saoji_cmd = on_command("saoji", priority=5, block=True)

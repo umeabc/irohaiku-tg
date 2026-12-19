@@ -214,6 +214,37 @@ async def pick_post(tags: list[str], attempts: int = 8) -> dict[str, Any]:
     raise RuntimeError("连续抽到的图片都已获取过或不是静态图片，请稍后再试或换一批标签")
 
 
+try:  # Pillow 可选：缺失时保持原样
+    from PIL import Image as _PILImage
+except Exception:  # noqa: BLE001
+    _PILImage = None
+
+
+def to_jpeg(data: bytes, filename: str) -> tuple[str, bytes]:
+    """JPEG 原样返回；GIF 不转换；其余格式解码后转 JPEG（透明铺白）。"""
+    if data[:3] == b"\xff\xd8\xff" or data[:6] in (b"GIF87a", b"GIF89a"):
+        return filename, data
+    if _PILImage is None:
+        return filename, data
+    try:
+        import io
+
+        with _PILImage.open(io.BytesIO(data)) as im:
+            if im.mode in ("RGBA", "LA", "P"):
+                rgba = im.convert("RGBA")
+                bg = _PILImage.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[-1])
+                out_im = bg
+            else:
+                out_im = im.convert("RGB")
+            out = io.BytesIO()
+            out_im.save(out, format="JPEG", quality=85)
+        stem = filename.rsplit(".", 1)[0] if "." in filename else filename
+        return stem + ".jpg", out.getvalue()
+    except Exception:  # noqa: BLE001
+        return filename, data
+
+
 async def download_image(post: dict[str, Any]) -> tuple[str, bytes]:
     url = post.get("large_file_url") or post.get("file_url")
     if not url:
@@ -229,7 +260,7 @@ async def download_image(post: dict[str, Any]) -> tuple[str, bytes]:
             raise
     if len(data) < 128:
         raise RuntimeError("图片下载失败（内容为空）")
-    return f"danbooru_{post['id']}.{ext}", data
+    return to_jpeg(data, f"danbooru_{post['id']}.{ext}")
 
 
 def normalize_source(source: str) -> str:
