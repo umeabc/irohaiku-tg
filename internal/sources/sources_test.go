@@ -179,7 +179,7 @@ func TestFetchSetuPostSendsJSONBody(t *testing.T) {
 }
 
 func TestSaojiWeights(t *testing.T) {
-	if len(saojiWeights) != 4 {
+	if len(saojiWeights) != 5 {
 		t.Fatalf("unexpected source count: %v", saojiWeights)
 	}
 	names := map[string]float64{}
@@ -189,22 +189,23 @@ func TestSaojiWeights(t *testing.T) {
 	if _, ok := names["pixibb"]; ok {
 		t.Error("pixibb should no longer be a /saoji source")
 	}
-	if names["coserlab"] != 0.50 || names["misskon"] != 0.30 || names["danryoku"] != 0.10 || names["girlatlas"] != 0.10 {
-		t.Errorf("unexpected weights: %v", names)
+	for _, name := range []string{"coserlab", "misskon", "danryoku", "girlatlas", "galleryepic"} {
+		if names[name] != 0.2 {
+			t.Errorf("unexpected weight for %s: %v (all: %v)", name, names[name], names)
+		}
 	}
 	counts := map[string]int{}
 	for i := 0; i < 4000; i++ {
 		order := WeightedOrder(saojiWeights)
-		if len(order) != 4 {
+		if len(order) != 5 {
 			t.Fatalf("unexpected order: %v", order)
 		}
 		counts[order[0]]++
 	}
-	if counts["coserlab"] < 1700 || counts["coserlab"] > 2300 {
-		t.Errorf("coserlab primary count out of range: %d", counts["coserlab"])
-	}
-	if counts["misskon"] < 1000 || counts["misskon"] > 1400 {
-		t.Errorf("misskon primary count out of range: %d", counts["misskon"])
+	for name, n := range counts {
+		if n < 650 || n > 950 {
+			t.Errorf("%s primary count out of range: %d", name, n)
+		}
 	}
 }
 
@@ -263,30 +264,140 @@ func TestCoserLabParsers(t *testing.T) {
 }
 
 func TestCosWeights(t *testing.T) {
-	if len(cosWeights) != 4 {
+	if len(cosWeights) != 6 {
 		t.Fatalf("unexpected cos source count: %v", cosWeights)
 	}
 	names := map[string]float64{}
 	for _, w := range cosWeights {
 		names[w.Name] = w.Weight
 	}
-	for _, name := range []string{"jkapi", "pandadiu", "cosz", "a2cy"} {
-		if names[name] != 0.25 {
+	for _, name := range []string{"jkapi", "pandadiu", "cosz", "a2cy", "pangcy", "yituyu"} {
+		if diff := names[name] - 1.0/6.0; diff > 1e-9 || diff < -1e-9 {
 			t.Errorf("unexpected weight for %s: %v (all: %v)", name, names[name], names)
 		}
 	}
 	counts := map[string]int{}
 	for i := 0; i < 4000; i++ {
 		order := WeightedOrder(cosWeights)
-		if len(order) != 4 {
+		if len(order) != 6 {
 			t.Fatalf("unexpected order: %v", order)
 		}
 		counts[order[0]]++
 	}
 	for name, n := range counts {
-		if n < 850 || n > 1150 {
+		if n < 520 || n > 820 {
 			t.Errorf("%s primary count out of range: %d", name, n)
 		}
+	}
+}
+
+func TestJkWeights(t *testing.T) {
+	if len(jkWeights) != 3 {
+		t.Fatalf("unexpected jk source count: %v", jkWeights)
+	}
+	names := map[string]float64{}
+	for _, w := range jkWeights {
+		names[w.Name] = w.Weight
+	}
+	for _, name := range []string{"cosz", "jkrs", "yituyu"} {
+		if diff := names[name] - 1.0/3.0; diff > 1e-9 || diff < -1e-9 {
+			t.Errorf("unexpected weight for %s: %v (all: %v)", name, names[name], names)
+		}
+	}
+	counts := map[string]int{}
+	for i := 0; i < 4000; i++ {
+		order := WeightedOrder(jkWeights)
+		if len(order) != 3 {
+			t.Fatalf("unexpected order: %v", order)
+		}
+		counts[order[0]]++
+	}
+	for name, n := range counts {
+		if n < 1150 || n > 1520 {
+			t.Errorf("%s primary count out of range: %d", name, n)
+		}
+	}
+}
+
+func TestPangcyParsers(t *testing.T) {
+	content := `<p><img title="胖次元 1" src="https://pangcy.net/wp-content/uploads/2026/11/a.jpg" srcset="https://pangcy.net/wp-content/uploads/2026/11/a.jpg 790w" /></p>` +
+		`<p><img src="http://www.imgpanpan.vip/wp-content/uploads/2026/11/b.jpg" /></p>` +
+		`<p><img src="https://pangcy.net/wp-content/themes/x/thumb.png" /></p>` +
+		`<p><img src="https://other.com/wp-content/uploads/c.jpg" /></p>`
+	imgs := parsePangcyImages(content)
+	if len(imgs) != 2 ||
+		imgs[0] != "https://pangcy.net/wp-content/uploads/2026/11/a.jpg" ||
+		imgs[1] != "http://www.imgpanpan.vip/wp-content/uploads/2026/11/b.jpg" {
+		t.Errorf("unexpected pangcy images: %v", imgs)
+	}
+	body := []byte(" <br /> <b>Warning</b>: something<br />\n[{\"id\":1,\"categories\":[8]}]")
+	trimmed := trimJSONArray(body)
+	if trimmed[0] != '[' {
+		t.Errorf("trimJSONArray did not trim warning: %q", trimmed[:40])
+	}
+	if !containsInt([]int{8, 124}, PangcyExcludeCat) || containsInt([]int{8}, PangcyExcludeCat) {
+		t.Error("containsInt mismatch")
+	}
+}
+
+func TestYituyuParsers(t *testing.T) {
+	listing := `<a href="https://www.yituyu.com/gallery/16498/">x</a>` +
+		`<a href="/gallery/16645/">y</a>` +
+		`<a href="https://www.yituyu.com/gallery/16498/">dup</a>` +
+		`<a href="https://www.yituyu.com/tag/46/p2/">2</a>`
+	galleries := parseYituyuGalleries(listing)
+	if len(galleries) != 2 || galleries[0] != "16498" || galleries[1] != "16645" {
+		t.Errorf("unexpected galleries: %v", galleries)
+	}
+	if got := yituyuTagURL(46, 1); got != "https://www.yituyu.com/tag/46/" {
+		t.Errorf("tag url p1: %s", got)
+	}
+	if got := yituyuTagURL(424, 3); got != "https://www.yituyu.com/tag/424/p3/" {
+		t.Errorf("tag url p3: %s", got)
+	}
+	if got := yituyuGalleryURL("16498"); got != "https://www.yituyu.com/gallery/16498/" {
+		t.Errorf("gallery url: %s", got)
+	}
+	page := `<div class="gallerypic">` +
+		`<img data-img="https://img.yituyu.com/pic/16498/01_a.jpg" data-src="https://img.yituyu.com/pic/16498/01_a.jpg" src="https://img.yituyu.com/pic/16498/01_a.jpg">` +
+		`<img data-img="https://img.yituyu.com/pic/16498/02_b.jpg" data-src="https://img.yituyu.com/pic/16498/02_b.jpg" src="https://css.yituyu.com/static/images/pbg.png">` +
+		`<img src="https://css.yituyu.com/static/logo.png">` +
+		`</div>` +
+		`<div class="other"><img src="https://img.yituyu.com/pic/15173/cover.jpg"></div>`
+	imgs := parseYituyuImages(page)
+	if len(imgs) != 2 ||
+		imgs[0] != "https://img.yituyu.com/pic/16498/01_a.jpg" ||
+		imgs[1] != "https://img.yituyu.com/pic/16498/02_b.jpg" {
+		t.Errorf("unexpected yituyu images: %v", imgs)
+	}
+}
+
+func TestGalleryEpicParsers(t *testing.T) {
+	listing := `<a href="/zh/cosplay/11175">a</a><a href="/zh/cosplay/11174">b</a>` +
+		`<a href="/zh/cosplay/11175">dup</a>` +
+		`<a href="/zh/cosplays/2">2</a><a href="/zh/cosplays/373">373</a>`
+	ids := parseGalleryEpicIDs(listing)
+	if len(ids) != 2 || ids[0] != "11175" || ids[1] != "11174" {
+		t.Errorf("unexpected ids: %v", ids)
+	}
+	if max := parseGalleryEpicMaxPage(listing); max != 373 {
+		t.Errorf("max page = %d; want 373", max)
+	}
+	post := `<img src="https://static.galleryepic.xyz/image/add4ecd2-baff-40c8-bef2-b3c8ab44a5bf" alt="x photo 1 of 2">` +
+		`<img src="https://static.galleryepic.xyz/image/avatar/e885942a-cc43-4086-be02-fae6530bc750" alt="avatar">` +
+		`<script>self.__next_f.push([1,"{\"images\":[\"add4ecd2-baff-40c8-bef2-b3c8ab44a5bf\",\"33aabe5e-51f5-428a-8622-40c7d5873690\"]}"])</script>`
+	imgs := parseGalleryEpicImages(post)
+	if len(imgs) != 2 ||
+		imgs[0] != "https://static.galleryepic.xyz/image/add4ecd2-baff-40c8-bef2-b3c8ab44a5bf" ||
+		imgs[1] != "https://static.galleryepic.xyz/image/33aabe5e-51f5-428a-8622-40c7d5873690" {
+		t.Errorf("unexpected galleryepic images: %v", imgs)
+	}
+	fallback := `<img src="https://static.galleryepic.xyz/image/add4ecd2-baff-40c8-bef2-b3c8ab44a5bf">` +
+		`<img src="https://static.galleryepic.xyz/image/avatar/e885942a-cc43-4086-be02-fae6530bc750">`
+	// Fallback regex only matches /image/<uuid>, so the avatar path is excluded.
+	imgs = parseGalleryEpicImages(fallback)
+	if len(imgs) != 1 || !strings.HasSuffix(imgs[0], "add4ecd2-baff-40c8-bef2-b3c8ab44a5bf") {
+		t.Errorf("unexpected fallback images: %v", imgs)
 	}
 }
 

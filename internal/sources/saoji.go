@@ -1,6 +1,7 @@
 package sources
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -32,12 +33,13 @@ var danryokuCategoryPaths = []string{
 	"/category/country/taiwan/",
 }
 
-// Source weights for /saoji: CoserLab 50%, MissKON 30%, Girl Atlas 10%, Danryoku 10%.
+// Source weights for /saoji: five sources, equal weight.
 var saojiWeights = []WeightedSource{
-	{Name: "coserlab", Weight: 0.50},
-	{Name: "misskon", Weight: 0.30},
-	{Name: "girlatlas", Weight: 0.10},
-	{Name: "danryoku", Weight: 0.10},
+	{Name: "coserlab", Weight: 0.2},
+	{Name: "misskon", Weight: 0.2},
+	{Name: "girlatlas", Weight: 0.2},
+	{Name: "danryoku", Weight: 0.2},
+	{Name: "galleryepic", Weight: 0.2},
 }
 
 var girlAtlasPageHeaders = map[string]string{
@@ -508,6 +510,9 @@ func SaojiPickImageURL(ctx context.Context) (string, error) {
 			imgURL, err = pickMisskonURL(ctx)
 		case "coserlab":
 			imgURL, err = pickCoserLabURL(ctx)
+		case "galleryepic":
+			galleryEpicThrottle.wait(ctx)
+			imgURL, err = pickGalleryEpicURL(ctx)
 		default:
 			imgURL, err = pickGirlAtlasURL(ctx)
 		}
@@ -535,6 +540,8 @@ func saojiImageHeaders(imgURL string) map[string]string {
 		return misskonImageHeaders
 	case coserLabHostOK(host):
 		return coserLabImageHeaders
+	case galleryEpicHostOK(host):
+		return galleryEpicImageHeaders
 	default:
 		return map[string]string{"User-Agent": BrowserUA}
 	}
@@ -562,8 +569,31 @@ func SaojiDownload(ctx context.Context, imgURL string) (string, []byte, error) {
 	if !IsImageExt(ext) {
 		ext = "jpg"
 	}
+	if detected := detectImageExt(data); detected != "" {
+		ext = detected
+	}
 	if !cosNameRe.MatchString(name) || !strings.Contains(name, ".") {
 		name = fmt.Sprintf("saoji_%d.%s", time.Now().Unix(), ext)
 	}
 	return name, data, nil
+}
+
+// detectImageExt sniffs the image format from its magic bytes.
+func detectImageExt(data []byte) string {
+	switch {
+	case bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}):
+		return "jpg"
+	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
+		return "png"
+	case bytes.HasPrefix(data, []byte("GIF8")):
+		return "gif"
+	case len(data) >= 12 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		return "webp"
+	case len(data) >= 16 && string(data[4:8]) == "ftyp":
+		head := string(data[8:min(len(data), 64)])
+		if strings.Contains(head, "avif") || strings.Contains(head, "avis") {
+			return "avif"
+		}
+	}
+	return ""
 }

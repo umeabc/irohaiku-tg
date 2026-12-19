@@ -6,6 +6,7 @@
 来源（每次随机 50% / 50%）：
   1. cosz.com/jk（JK 分类，WP category id = 4）
   2. jk.rs（WordPress 全站，排除 Anime 分类 id=2）
+  3. yituyu.com（/tag/424/ JK 标签）
 
   通过 WP REST API 读取总页数 -> 随机页 -> 随机帖子 -> 正文随机图片。
   首选来源失败时自动用另一个来源兜底。图片只在内存中处理，不落盘。
@@ -36,11 +37,30 @@ JKRS_EXCLUDE_CAT = 2  # Anime 分类 id，排除
 PER_PAGE = 20
 ATTEMPTS = 3
 MIN_INTERVAL = 1.0
+SOURCE_WEIGHTS: tuple[tuple[str, float], ...] = (
+    ("cosz", 1 / 3),
+    ("jkrs", 1 / 3),
+    ("yituyu", 1 / 3),
+)
+# ---- yituyu ----
+YITUYU_BASE = "https://www.yituyu.com"
+YITUYU_TAG = 424
 USER_AGENT = "irohaiku-telegram-bot/1.0 (Telegram bot; https://t.me/irohaiku_bot)"
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+YITUYU_PAGE_HEADERS = {
+    "User-Agent": BROWSER_UA,
+    "Referer": YITUYU_BASE + "/",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+YITUYU_IMAGE_HEADERS = {
+    "User-Agent": BROWSER_UA,
+    "Referer": YITUYU_BASE + "/gallery/",
+    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+}
 COSZ_HEADERS = {
     "User-Agent": BROWSER_UA,
     "Referer": COSZ_BASE + "/",
@@ -62,8 +82,21 @@ _last = 0.0
 
 
 def source_order() -> list[str]:
-    """50% / 50% 决定来源顺序，第一个为首选，另一个为兜底。"""
-    return ["cosz", "jkrs"] if random.random() < 0.5 else ["jkrs", "cosz"]
+    """按权重不放回抽取来源顺序：第一个为首选，其余为兜底顺序。"""
+    remaining = list(SOURCE_WEIGHTS)
+    order: list[str] = []
+    while remaining:
+        r = random.random() * sum(w for _, w in remaining)
+        acc = 0.0
+        chosen = remaining[-1][0]
+        for name, w in remaining:
+            acc += w
+            if r < acc:
+                chosen = name
+                break
+        order.append(chosen)
+        remaining = [(n, w) for n, w in remaining if n != chosen]
+    return order
 
 
 async def _get(
@@ -179,12 +212,114 @@ async def fetch_jkrs_url(client: httpx.AsyncClient) -> str:
     return await _throttled(_fetch_jkrs, client)
 
 
+def _yituyu_tag_url(page: int) -> str:
+    if page <= 1:
+        return f"{YITUYU_BASE}/tag/{YITUYU_TAG}/"
+    return f"{YITUYU_BASE}/tag/{YITUYU_TAG}/p{page}/"
+
+
+def parse_yituyu_galleries(html: str) -> list[str]:
+    ids: list[str] = []
+    for gid in re.findall(r'href="(?:https?://(?:www\.)?yituyu\.com)?/gallery/(\d+)/"', html):
+        if gid not in ids:
+            ids.append(gid)
+    return ids
+
+
+def parse_yituyu_images(html: str) -> list[str]:
+    start = html.find('class="gallerypic"')
+    if start == -1:
+        return []
+    segment = html[start:]
+    end = segment.find("</div>")
+    if end != -1:
+        segment = segment[:end]
+    urls: list[str] = []
+    for raw in re.findall(r'(?:data-img|data-src|src)="([^"]+)"', segment, re.I):
+        raw = raw.replace("&amp;", "&").strip()
+        if raw.startswith("//"):
+            raw = "https:" + raw
+        if not raw.startswith(("http://", "https://")):
+            continue
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").lower()
+        if not (host == "yituyu.com" or host.endswith(".yituyu.com")):
+            continue
+        if not parsed.path.startswith("/pic/"):
+            continue
+        ext = (parsed.path.rsplit(".", 1)[-1] if "." in parsed.path else "").lower()
+        if ext not in IMAGE_EXTS:
+            continue
+        if raw not in urls:
+            urls.append(raw)
+    return urls
+
+
+async def _yituyu_page_exists(client: httpx.AsyncClient, page: int) -> bool:
+    try:
+        resp = await client.get(
+            _yituyu_tag_url(page), headers=YITUYU_PAGE_HEADERS, timeout=httpx.Timeout(10.0)
+        )
+    except httpx.HTTPError:
+        return False
+    return resp.status_code == 200 and bool(parse_yituyu_galleries(resp.text))
+
+
+async def _yituyu_max_page(client: httpx.AsyncClient) -> int:
+    lo, hi = 1, 2
+    while hi <= 512 and await _yituyu_page_exists(client, hi):
+        lo, hi = hi, hi * 2
+    while lo + 1 < hi:
+        mid = (lo + hi) // 2
+        if await _yituyu_page_exists(client, mid):
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+async def _fetch_yituyu(client: httpx.AsyncClient) -> str:
+    """yituyu：/tag/424/ 随机页 → 随机相册 → 相册初始图库随机一张。"""
+    max_page = await _yituyu_max_page(client)
+    page = random.randint(1, max_page)
+    resp = await _get(
+        client, _yituyu_tag_url(page), headers=YITUYU_PAGE_HEADERS, timeout=PAGE_TIMEOUT
+    )
+    galleries = parse_yituyu_galleries(resp.text)
+    if not galleries:
+        raise RuntimeError("yituyu 列表解析失败")
+    random.shuffle(galleries)
+    reason = "相册页没有解析到图片"
+    for gid in galleries[:3]:
+        try:
+            gallery = await _get(
+                client,
+                f"{YITUYU_BASE}/gallery/{gid}/",
+                headers=YITUYU_PAGE_HEADERS,
+                timeout=PAGE_TIMEOUT,
+            )
+        except RuntimeError as e:
+            reason = str(e)
+            continue
+        imgs = parse_yituyu_images(gallery.text)
+        if imgs:
+            return random.choice(imgs)
+        reason = "相册页没有解析到图片"
+    raise RuntimeError(f"yituyu 没有可用图片（{reason}）")
+
+
+async def fetch_yituyu_url(client: httpx.AsyncClient) -> str:
+    return await _throttled(_fetch_yituyu, client)
+
+
 async def download_image(url: str) -> tuple[str, bytes]:
     host = urlparse(url).hostname or ""
     if host.endswith("cosz.com"):
         headers = COSZ_HEADERS
     elif host.endswith("jk.rs"):
         headers = JKRS_HEADERS
+    elif host.endswith("yituyu.com"):
+        headers = YITUYU_IMAGE_HEADERS
     else:
         # jk.rs 的图床（pic1.imgdb.cn 等）无需 Referer，用浏览器 UA 即可
         headers = {"User-Agent": BROWSER_UA, "Referer": JKRS_BASE + "/"}
@@ -219,6 +354,8 @@ async def handle_jk(bot: Bot, event: MessageEvent):
                 try:
                     if source == "cosz":
                         image_url = await fetch_cosz_url(client)
+                    elif source == "yituyu":
+                        image_url = await fetch_yituyu_url(client)
                     else:
                         image_url = await fetch_jkrs_url(client)
                     logger.info(f"JK: 使用来源 {source} 获取图片")

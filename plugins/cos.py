@@ -8,6 +8,8 @@
   - pandadiu.com（25%）：COS 聚合分类 30，列表页随机页 -> 随机帖子 -> 正文 .con 内随机图
   - cosz.com（25%）：WordPress REST API 取 Cosplay 分类（3）随机页 -> 随机帖子 -> 正文随机图
   - a2cy.com（25%）：/acg/cos/ 分类列表随机页 -> 随机文章 -> 正文图库随机图
+  - pangcy.net（1/6）：WordPress REST API 排除手办分类（124）随机页 -> 随机文章 -> 正文随机图
+  - yituyu.com（1/6）：/tag/46/ 列表随机页 -> 随机相册 -> 相册初始图库随机一张
 
   按权重选出首选来源；失败时依次用剩余来源兜底，全部失败才报错。
   图片下载到内存后直接上传 Telegram，不落盘。
@@ -57,12 +59,25 @@ COSZ_PER_PAGE = 20
 A2CY_BASE = "https://a2cy.com"
 A2CY_CAT_PATH = "/acg/cos/"
 
+# ---- pangcy ----
+PANGCY_BASE = "https://pangcy.net"
+PANGCY_POSTS_URL = PANGCY_BASE + "/wp-json/wp/v2/posts"
+PANGCY_EXCLUDE_CAT = 124  # 手办
+PANGCY_PER_PAGE = 20
+
+# ---- yituyu ----
+YITUYU_BASE = "https://www.yituyu.com"
+YITUYU_COS_TAG = 46
+YITUYU_JK_TAG = 424
+
 # 来源权重（总和为 1），每次随机选一个首选来源
 SOURCE_WEIGHTS: tuple[tuple[str, float], ...] = (
-    ("jkapi", 0.25),
-    ("pandadiu", 0.25),
-    ("cosz", 0.25),
-    ("a2cy", 0.25),
+    ("jkapi", 1 / 6),
+    ("pandadiu", 1 / 6),
+    ("cosz", 1 / 6),
+    ("a2cy", 1 / 6),
+    ("pangcy", 1 / 6),
+    ("yituyu", 1 / 6),
 )
 
 USER_AGENT = "irohaiku-telegram-bot/1.0 (Telegram bot; https://t.me/irohaiku_bot)"
@@ -94,6 +109,28 @@ A2CY_PAGE_HEADERS = {
 A2CY_IMAGE_HEADERS = {
     "User-Agent": BROWSER_UA,
     "Referer": A2CY_BASE + "/",
+    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+}
+PANGCY_PAGE_HEADERS = {
+    "User-Agent": BROWSER_UA,
+    "Referer": PANGCY_BASE + "/",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+PANGCY_IMAGE_HEADERS = {
+    "User-Agent": BROWSER_UA,
+    "Referer": PANGCY_BASE + "/",
+    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+}
+YITUYU_PAGE_HEADERS = {
+    "User-Agent": BROWSER_UA,
+    "Referer": YITUYU_BASE + "/",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+YITUYU_IMAGE_HEADERS = {
+    "User-Agent": BROWSER_UA,
+    "Referer": YITUYU_BASE + "/gallery/",
     "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
 }
 API_HEADERS = {"User-Agent": USER_AGENT, "Accept": "application/json"}
@@ -470,6 +507,241 @@ async def fetch_a2cy_url(client: httpx.AsyncClient) -> str:
         return await _fetch_a2cy(client)
 
 
+# ---------------- pangcy ----------------
+_pangcy_lock = asyncio.Lock()
+_pangcy_last = 0.0
+_PANGCY_MIN_INTERVAL = 1.0
+
+
+def _pangcy_host_ok(host: str, path: str) -> bool:
+    host = (host or "").lower()
+    path = (path or "").lower()
+    if "/wp-content/uploads/" not in path:
+        return False
+    return (
+        host == "pangcy.net"
+        or host.endswith(".pangcy.net")
+        or host == "imgpanpan.vip"
+        or host.endswith(".imgpanpan.vip")
+    )
+
+
+def _parse_pangcy_images(html: str) -> list[str]:
+    """提取正文图片（pangcy.net / imgpanpan.vip，接受 http 与 https）。"""
+    urls: list[str] = []
+    for tag in re.findall(r"<img[^>]*>", html, re.I):
+        match = (
+            re.search(r'(?:data-lazy-src|data-src|src)="([^"]+)"', tag)
+        )
+        if not match:
+            continue
+        raw = match.group(1).replace("&amp;", "&").strip()
+        if not raw or raw.startswith("data:"):
+            continue
+        if raw.startswith("//"):
+            raw = "https:" + raw
+        if not raw.startswith(("http://", "https://")):
+            continue
+        parsed = urlparse(raw)
+        if not _pangcy_host_ok(parsed.hostname or "", parsed.path):
+            continue
+        ext = (parsed.path.rsplit(".", 1)[-1] if "." in parsed.path else "").lower()
+        if ext not in IMAGE_EXTS:
+            continue
+        if raw not in urls:
+            urls.append(raw)
+    return urls
+
+
+async def _fetch_pangcy(client: httpx.AsyncClient) -> str:
+    """pangcy：WP REST 随机页（排除手办分类）→ 随机文章 → 正文随机一张图。"""
+    timeout = httpx.Timeout(20.0, connect=6.0)
+    base_params = {
+        "per_page": str(PANGCY_PER_PAGE),
+        "page": "1",
+        "categories_exclude": str(PANGCY_EXCLUDE_CAT),
+        "_fields": "id,link,content,categories",
+    }
+    first = await _get(
+        client,
+        PANGCY_POSTS_URL,
+        headers=PANGCY_PAGE_HEADERS,
+        timeout=timeout,
+        params=base_params,
+    )
+    try:
+        total_pages = max(1, int(first.headers.get("x-wp-totalpages") or 1))
+    except ValueError:
+        total_pages = 1
+    page = random.randint(1, total_pages)
+    if page == 1:
+        resp = first
+    else:
+        resp = await _get(
+            client,
+            PANGCY_POSTS_URL,
+            headers=PANGCY_PAGE_HEADERS,
+            timeout=timeout,
+            params={**base_params, "page": str(page)},
+        )
+    body = resp.text
+    idx = body.find("[")
+    if idx > 0:
+        body = body[idx:]  # 接口响应前可能带 PHP Warning HTML
+    try:
+        posts = json.loads(body)
+    except ValueError as e:
+        raise RuntimeError("pangcy 返回非 JSON") from e
+    if not isinstance(posts, list) or not posts:
+        raise RuntimeError("pangcy 列表为空")
+    with_images = []
+    for p in posts:
+        if not isinstance(p, dict):
+            continue
+        if PANGCY_EXCLUDE_CAT in (p.get("categories") or []):
+            continue
+        if _parse_pangcy_images(((p.get("content") or {}).get("rendered")) or ""):
+            with_images.append(p)
+    if not with_images:
+        raise RuntimeError("pangcy 帖子没有解析到正文图片")
+    chosen = random.choice(with_images)
+    return random.choice(_parse_pangcy_images(((chosen.get("content") or {}).get("rendered")) or ""))
+
+
+async def fetch_pangcy_url(client: httpx.AsyncClient) -> str:
+    """限制访问频率（最短间隔 1 秒）后抓取 pangcy 随机图地址。"""
+    global _pangcy_last
+    async with _pangcy_lock:
+        wait = _pangcy_last + _PANGCY_MIN_INTERVAL - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _pangcy_last = time.monotonic()
+        return await _fetch_pangcy(client)
+
+
+# ---------------- yituyu ----------------
+_yituyu_lock = asyncio.Lock()
+_yituyu_last = 0.0
+_YITUYU_MIN_INTERVAL = 1.0
+_YITUYU_PAGE_TTL = 6 * 3600
+_yituyu_max_pages: dict[int, tuple[float, int]] = {}
+
+
+def _yituyu_tag_url(tag: int, page: int) -> str:
+    if page <= 1:
+        return f"{YITUYU_BASE}/tag/{tag}/"
+    return f"{YITUYU_BASE}/tag/{tag}/p{page}/"
+
+
+def _parse_yituyu_galleries(html: str) -> list[str]:
+    ids: list[str] = []
+    for m in re.findall(r'href="(?:https?://(?:www\.)?yituyu\.com)?/gallery/(\d+)/"', html):
+        if m not in ids:
+            ids.append(m)
+    return ids
+
+
+def _parse_yituyu_images(html: str) -> list[str]:
+    start = html.find('class="gallerypic"')
+    if start == -1:
+        return []
+    segment = html[start:]
+    end = segment.find("</div>")
+    if end != -1:
+        segment = segment[:end]
+    urls: list[str] = []
+    for m in re.findall(r'(?:data-img|data-src|src)="([^"]+)"', segment, re.I):
+        raw = m.replace("&amp;", "&").strip()
+        if not raw or raw.startswith("data:"):
+            continue
+        if raw.startswith("//"):
+            raw = "https:" + raw
+        if not raw.startswith(("http://", "https://")):
+            continue
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").lower()
+        if not (host == "yituyu.com" or host.endswith(".yituyu.com")):
+            continue
+        if not parsed.path.startswith("/pic/"):
+            continue
+        ext = (parsed.path.rsplit(".", 1)[-1] if "." in parsed.path else "").lower()
+        if ext not in IMAGE_EXTS:
+            continue
+        if raw not in urls:
+            urls.append(raw)
+    return urls
+
+
+async def _yituyu_page_exists(client: httpx.AsyncClient, tag: int, page: int) -> bool:
+    try:
+        resp = await client.get(
+            _yituyu_tag_url(tag, page), headers=YITUYU_PAGE_HEADERS, timeout=httpx.Timeout(10.0)
+        )
+    except httpx.HTTPError:
+        return False
+    return resp.status_code == 200 and bool(_parse_yituyu_galleries(resp.text))
+
+
+async def _yituyu_max_page(client: httpx.AsyncClient, tag: int) -> int:
+    cached = _yituyu_max_pages.get(tag)
+    if cached and time.monotonic() - cached[0] < _YITUYU_PAGE_TTL:
+        return cached[1]
+    lo, hi = 1, 2
+    while hi <= 512 and await _yituyu_page_exists(client, tag, hi):
+        lo, hi = hi, hi * 2
+    while lo + 1 < hi:
+        mid = (lo + hi) // 2
+        if await _yituyu_page_exists(client, tag, mid):
+            lo = mid
+        else:
+            hi = mid
+    _yituyu_max_pages[tag] = (time.monotonic(), lo)
+    return lo
+
+
+async def _fetch_yituyu(client: httpx.AsyncClient, tag: int) -> str:
+    """yituyu：tag 列表随机页 → 随机相册 → 相册初始图库随机一张图。"""
+    timeout = httpx.Timeout(20.0, connect=6.0)
+    max_page = await _yituyu_max_page(client, tag)
+    page = random.randint(1, max_page)
+    try:
+        resp = await _get(client, _yituyu_tag_url(tag, page), headers=YITUYU_PAGE_HEADERS, timeout=timeout)
+    except RuntimeError:
+        resp = await _get(client, _yituyu_tag_url(tag, 1), headers=YITUYU_PAGE_HEADERS, timeout=timeout)
+    galleries = _parse_yituyu_galleries(resp.text)
+    if not galleries and page != 1:
+        resp = await _get(client, _yituyu_tag_url(tag, 1), headers=YITUYU_PAGE_HEADERS, timeout=timeout)
+        galleries = _parse_yituyu_galleries(resp.text)
+    if not galleries:
+        raise RuntimeError("yituyu 列表解析失败")
+    random.shuffle(galleries)
+    reason = "相册页没有解析到图片"
+    for gid in galleries[:3]:
+        try:
+            gallery = await _get(
+                client, f"{YITUYU_BASE}/gallery/{gid}/", headers=YITUYU_PAGE_HEADERS, timeout=timeout
+            )
+        except RuntimeError as e:
+            reason = str(e)
+            continue
+        imgs = _parse_yituyu_images(gallery.text)
+        if imgs:
+            return random.choice(imgs)
+        reason = "相册页没有解析到图片"
+    raise RuntimeError(f"yituyu 没有可用图片（{reason}）")
+
+
+async def fetch_yituyu_url(client: httpx.AsyncClient, tag: int = YITUYU_COS_TAG) -> str:
+    """限制访问频率（最短间隔 1 秒）后抓取 yituyu 随机图地址。"""
+    global _yituyu_last
+    async with _yituyu_lock:
+        wait = _yituyu_last + _YITUYU_MIN_INTERVAL - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _yituyu_last = time.monotonic()
+        return await _fetch_yituyu(client, tag)
+
+
 # ---------------- 下载与发送 ----------------
 def _download_headers(url: str) -> dict[str, str]:
     host = urlparse(url).hostname or ""
@@ -479,6 +751,10 @@ def _download_headers(url: str) -> dict[str, str]:
         return COSZ_HEADERS
     if host.endswith("a2cy.com"):
         return A2CY_IMAGE_HEADERS
+    if host.endswith("pangcy.net") or host.endswith("imgpanpan.vip"):
+        return PANGCY_IMAGE_HEADERS
+    if host.endswith("yituyu.com"):
+        return YITUYU_IMAGE_HEADERS
     return {"User-Agent": USER_AGENT, "Referer": "https://jkapi.com/"}
 
 
@@ -528,6 +804,10 @@ async def handle_cos(bot: Bot, event: MessageEvent):
                         image_url = await fetch_cosz_url(client)
                     elif source == "a2cy":
                         image_url = await fetch_a2cy_url(client)
+                    elif source == "pangcy":
+                        image_url = await fetch_pangcy_url(client)
+                    elif source == "yituyu":
+                        image_url = await fetch_yituyu_url(client, YITUYU_COS_TAG)
                     else:
                         image_url = await fetch_image_url(client)
                     logger.info(f"Cos: 使用来源 {source} 获取图片")

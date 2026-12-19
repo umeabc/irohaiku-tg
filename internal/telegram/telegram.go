@@ -159,7 +159,7 @@ func (t *Bot) sendResult(c tele.Context, res core.Result, in core.Input) {
 		var docs []core.Item
 		for _, item := range res.Items {
 			if item.Image != nil {
-				data, ok := prepareTelegramPhoto(item.Image.Data)
+				data, ok := prepareTelegramAlbumPhoto(item.Image.Data)
 				if !ok {
 					docs = append(docs, item)
 					continue
@@ -211,8 +211,13 @@ func (t *Bot) sendItem(c tele.Context, item core.Item, in core.Input) {
 		opts.ParseMode = tele.ModeHTML
 	}
 	if item.Image != nil {
+		data, ok := prepareTelegramPhoto(item.Image.Data)
+		if !ok {
+			t.sendDocumentItem(c, item, in)
+			return
+		}
 		photo := &tele.Photo{
-			File:       tele.FromReader(bytes.NewReader(item.Image.Data)),
+			File:       tele.FromReader(bytes.NewReader(data)),
 			Caption:    item.Text,
 			HasSpoiler: item.Spoiler,
 		}
@@ -221,14 +226,7 @@ func (t *Bot) sendItem(c tele.Context, item core.Item, in core.Input) {
 		} else {
 			slog.Warn("Telegram: 发送图片失败，改用文档发送", "err", err)
 		}
-		doc := &tele.Document{
-			File:     tele.FromReader(bytes.NewReader(item.Image.Data)),
-			Caption:  item.Text,
-			FileName: item.Image.Name,
-		}
-		if err := c.Send(doc, opts); err != nil {
-			slog.Error("Telegram: 发送文档也失败", "err", err)
-		}
+		t.sendDocumentItem(c, item, in)
 		return
 	}
 	if item.Text == "" {

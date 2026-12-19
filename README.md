@@ -11,11 +11,11 @@ irohaiku_bot：Telegram 图片 / 查询机器人，使用 **Go + telebot v4** �
 | `/danbooru` | Danbooru 随机图 |
 | `/cosbooru` | Cosbooru（cos.lycore.co）随机图（无 Source） |
 | `/setu` | Pixiv（Lolicon）随机图 |
-| `/cos` | cosplay 随机图 |
-| `/jk` | JK 随机图 |
+| `/cos` | cosplay 随机图（6 个来源均分权重） |
+| `/jk` | JK 随机图（3 个来源均分权重） |
 | `/ip` | IP 地址信息查询 |
 | `/imgsearch` | 以图搜图 |
-| `/saoji` | 隐藏命令：CoserLab / MissKON / Girl Atlas / Danryoku 随机图（spoiler） |
+| `/saoji` | 隐藏命令：CoserLab / MissKON / Girl Atlas / Danryoku / GalleryEpic 随机图（spoiler） |
 
 隐藏命令：`/help`、`/ping`、`/echo`、`/saoji`，不在 Telegram 菜单中展示。
 
@@ -26,7 +26,7 @@ irohaiku_bot：Telegram 图片 / 查询机器人，使用 **Go + telebot v4** �
 需要 Go 1.22+：
 
 ```bash
-go build -trimpath -ldflags "-s -w" -o irohaiku-bot ./cmd/irohaiku-bot
+go build -tags nodynamic -trimpath -ldflags "-s -w" -o irohaiku-bot ./cmd/irohaiku-bot
 ```
 
 ## 运行

@@ -1,13 +1,14 @@
-"""CoserLab / MissKON / Girl Atlas / Danryoku 随机图插件（隐藏命令）
+"""CoserLab / MissKON / Girl Atlas / Danryoku / GalleryEpic 随机图插件（隐藏命令）
 
 用法：
   /saoji <数量>    发送多张（1~9），如 /saoji 5；图片始终带 spoiler
 
 来源与权重（每次随机）：
-  - CoserLab（50%）：coserlab.io 的 WordPress REST API 随机页 → 随机文章 → 正文随机图片
-  - MissKON（30%）：misskon.com 的 WordPress REST API 随机页 → 随机文章 → 正文随机图片
-  - Girl Atlas（10%）：www.girl-atlas.com/daily-updates 随机相册 → 页内随机一张大图
-  - Danryoku（10%）：danryoku.com 的 cosplay / japan / china / korea / taiwan 分类
+  - CoserLab（1/5）：coserlab.io 的 WordPress REST API 随机页 → 随机文章 → 正文随机图片
+  - MissKON（1/5）：misskon.com 的 WordPress REST API 随机页 → 随机文章 → 正文随机图片
+  - Girl Atlas（1/5）：www.girl-atlas.com/daily-updates 随机相册 → 页内随机一张大图
+  - Danryoku（1/5）：danryoku.com 的 cosplay / japan / china / korea / taiwan 分类
+  - GalleryEpic（1/5）：galleryepic.com/zh/cosplays/1 图集列表 → 随机图集 → 内嵌 images 随机一张
     随机分类 → 随机页 → 随机文章 → 正文随机一张图
 
 实现要点：
@@ -40,6 +41,8 @@ MISSKON_PER_PAGE = 20
 COSERLAB_BASE = "https://coserlab.io"
 COSERLAB_POSTS_URL = COSERLAB_BASE + "/wp-json/wp/v2/posts"
 COSERLAB_PER_PAGE = 20
+GALLERYEPIC_BASE = "https://galleryepic.com"
+GALLERYEPIC_STATIC = "https://static.galleryepic.xyz"
 DANRYOKU_CATEGORY_PATHS = [
     "/category/cosplay/",
     "/category/country/japan/",
@@ -48,12 +51,13 @@ DANRYOKU_CATEGORY_PATHS = [
     "/category/country/taiwan/",
 ]
 
-# 来源权重（总和为 1）：CoserLab 50%，MissKON 30%，Girl Atlas 10%，Danryoku 10%
+# 来源权重（总和为 1）：五个来源各 20%
 SOURCE_WEIGHTS: tuple[tuple[str, float], ...] = (
-    ("coserlab", 0.50),
-    ("misskon", 0.30),
-    ("girlatlas", 0.10),
-    ("danryoku", 0.10),
+    ("coserlab", 0.2),
+    ("misskon", 0.2),
+    ("girlatlas", 0.2),
+    ("danryoku", 0.2),
+    ("galleryepic", 0.2),
 )
 
 BROWSER_UA = (
@@ -103,6 +107,17 @@ COSERLAB_PAGE_HEADERS = {
 COSERLAB_IMAGE_HEADERS = {
     "User-Agent": BROWSER_UA,
     "Referer": COSERLAB_BASE + "/",
+    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+}
+GALLERYEPIC_PAGE_HEADERS = {
+    "User-Agent": BROWSER_UA,
+    "Referer": GALLERYEPIC_BASE + "/",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+GALLERYEPIC_IMAGE_HEADERS = {
+    "User-Agent": BROWSER_UA,
+    "Referer": GALLERYEPIC_BASE + "/",
     "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
 }
 IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif"}
@@ -483,6 +498,82 @@ async def pick_coserlab_url(client: httpx.AsyncClient) -> str:
     return random.choice(parse_coserlab_images((chosen.get("content") or {}).get("rendered") or ""))
 
 
+# ---------------- GalleryEpic ----------------
+def parse_galleryepic_ids(html: str) -> list[str]:
+    ids: list[str] = []
+    for cid in re.findall(r"/zh/cosplay/(\d+)", html):
+        if cid not in ids:
+            ids.append(cid)
+    return ids
+
+
+def parse_galleryepic_max_page(html: str) -> int:
+    pages = [int(x) for x in re.findall(r"/zh/cosplays/(\d+)", html)]
+    return max([1, *pages])
+
+
+def parse_galleryepic_images(html: str) -> list[str]:
+    """解析图集页内嵌 JSON 的 images UUID 数组；失败时回退 <img> 标签。"""
+    best: list[str] = []
+    for raw in re.findall(r'images\\":\[(.*?)\]', html):
+        uuids = re.findall(
+            r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", raw
+        )
+        if len(uuids) > len(best):
+            best = uuids
+    urls = [f"{GALLERYEPIC_STATIC}/image/{u}" for u in best]
+    if not urls:
+        for u in re.findall(
+            r'<img[^>]+src="(https://static\.galleryepic\.xyz/image/[0-9a-f-]{36})"', html
+        ):
+            if u not in urls:
+                urls.append(u)
+    return urls
+
+
+async def pick_galleryepic_url(client: httpx.AsyncClient) -> str:
+    """GalleryEpic：图集列表随机页 → 随机图集 → 内嵌 images 随机一张。"""
+    first = await _get(
+        client,
+        GALLERYEPIC_BASE + "/zh/cosplays/1",
+        headers=GALLERYEPIC_PAGE_HEADERS,
+        timeout=PAGE_TIMEOUT,
+    )
+    max_page = parse_galleryepic_max_page(first.text)
+    page = random.randint(1, max_page)
+    if page == 1:
+        html = first.text
+    else:
+        resp = await _get(
+            client,
+            f"{GALLERYEPIC_BASE}/zh/cosplays/{page}",
+            headers=GALLERYEPIC_PAGE_HEADERS,
+            timeout=PAGE_TIMEOUT,
+        )
+        html = resp.text
+    ids = parse_galleryepic_ids(html) or parse_galleryepic_ids(first.text)
+    if not ids:
+        raise RuntimeError("galleryepic 列表解析失败")
+    random.shuffle(ids)
+    reason = "图集页没有解析到图片"
+    for cid in ids[:3]:
+        try:
+            post = await _get(
+                client,
+                f"{GALLERYEPIC_BASE}/zh/cosplay/{cid}",
+                headers=GALLERYEPIC_PAGE_HEADERS,
+                timeout=PAGE_TIMEOUT,
+            )
+        except RuntimeError as e:
+            reason = str(e)
+            continue
+        imgs = parse_galleryepic_images(post.text)
+        if imgs:
+            return random.choice(imgs)
+        reason = "图集页没有解析到图片"
+    raise RuntimeError(f"galleryepic 没有可用图片（{reason}）")
+
+
 # ---------------- 获取与下载 ----------------
 async def fetch_image_url() -> str:
     """按权重随机选来源，返回一张图片地址；失败时用另一个来源兜底。"""
@@ -506,6 +597,8 @@ async def fetch_image_url() -> str:
                         return await pick_misskon_url(client)
                     if source == "coserlab":
                         return await pick_coserlab_url(client)
+                    if source == "galleryepic":
+                        return await pick_galleryepic_url(client)
                     return await pick_danryoku_url(client)
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"Saoji: 来源 {source} 获取失败: {e}")
@@ -521,6 +614,8 @@ def _image_headers(url: str) -> dict[str, str]:
         return MISSKON_IMAGE_HEADERS
     if host.endswith(("nian.nz", "coserlab.io")):
         return COSERLAB_IMAGE_HEADERS
+    if host.endswith(("galleryepic.com", "galleryepic.xyz")):
+        return GALLERYEPIC_IMAGE_HEADERS
     return GIRLATLAS_IMAGE_HEADERS
 
 

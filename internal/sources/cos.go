@@ -26,12 +26,14 @@ var cosAPIBaseList = []string{"https://d-hk-01.aaapi.top", "https://jkapi.com"}
 
 const cosAPIPath = "/api/bcy_cos"
 
-// Weighted source list for /cos: four sources, 25% each.
+// Weighted source list for /cos: six sources, equal weight.
 var cosWeights = []WeightedSource{
-	{Name: "jkapi", Weight: 0.25},
-	{Name: "pandadiu", Weight: 0.25},
-	{Name: "cosz", Weight: 0.25},
-	{Name: "a2cy", Weight: 0.25},
+	{Name: "jkapi", Weight: 1.0 / 6.0},
+	{Name: "pandadiu", Weight: 1.0 / 6.0},
+	{Name: "cosz", Weight: 1.0 / 6.0},
+	{Name: "a2cy", Weight: 1.0 / 6.0},
+	{Name: "pangcy", Weight: 1.0 / 6.0},
+	{Name: "yituyu", Weight: 1.0 / 6.0},
 }
 
 // WeightedSource is one entry of a weighted random pick.
@@ -508,6 +510,12 @@ func CosPickImageURL(ctx context.Context, jkapiKey string) (string, error) {
 		case "a2cy":
 			cosA2cyThrottle.wait(ctx)
 			imgURL, err = fetchCosA2cy(ctx)
+		case "pangcy":
+			pangcyThrottle.wait(ctx)
+			imgURL, err = fetchPangcyURL(ctx)
+		case "yituyu":
+			yituyuThrottle.wait(ctx)
+			imgURL, err = fetchYituyuURL(ctx, YituyuCosTag)
 		default:
 			imgURL, err = fetchCosJKAPI(ctx, jkapiKey)
 		}
@@ -531,6 +539,7 @@ func CosDownload(ctx context.Context, imgURL string) (string, []byte, error) {
 	host := Host(imgURL)
 	hdr := map[string]string{"User-Agent": BotUA, "Referer": "https://jkapi.com/"}
 	isA2cy := host == "a2cy.com" || strings.HasSuffix(host, ".a2cy.com")
+	isYituyu := host == "yituyu.com" || strings.HasSuffix(host, ".yituyu.com")
 	switch {
 	case strings.HasSuffix(host, "pandadiu.com"):
 		hdr = cosPDDHeaders
@@ -538,14 +547,22 @@ func CosDownload(ctx context.Context, imgURL string) (string, []byte, error) {
 		hdr = cosCozHeaders
 	case isA2cy:
 		hdr = cosA2cyImageHeaders
+	case host == "pangcy.net" || strings.HasSuffix(host, ".pangcy.net") ||
+		host == "imgpanpan.vip" || strings.HasSuffix(host, ".imgpanpan.vip"):
+		hdr = pangcyImageHeaders
+	case host == "yituyu.com" || strings.HasSuffix(host, ".yituyu.com"):
+		hdr = yituyuImageHeaders
 	}
 	var (
 		resp *HTTPResp
 		err  error
 	)
-	if isA2cy {
+	switch {
+	case isA2cy:
 		resp, err = GetViaIPs(ctx, imgURL, hdr, 30*time.Second, cosA2cyIPs)
-	} else {
+	case isYituyu:
+		resp, err = GetFastViaIPs(ctx, imgURL, hdr, 30*time.Second, 6)
+	default:
 		resp, err = Get(ctx, imgURL, hdr, 60*time.Second)
 	}
 	if err != nil {

@@ -11,10 +11,10 @@ import (
 )
 
 const (
-	JkCoszCat        = 4
-	JkrsBase         = "https://www.jk.rs"
-	JkrsExcludeCat   = 2
-	jkPerPage        = 20
+	JkCoszCat      = 4
+	JkrsBase       = "https://www.jk.rs"
+	JkrsExcludeCat = 2
+	jkPerPage      = 20
 )
 
 var jkCoszHeaders = map[string]string{
@@ -32,6 +32,13 @@ var jkrsHeaders = map[string]string{
 }
 
 var jkThrottle = &throttle{min: time.Second}
+
+// Weighted source list for /jk: three sources, equal weight.
+var jkWeights = []WeightedSource{
+	{Name: "cosz", Weight: 1.0 / 3.0},
+	{Name: "jkrs", Weight: 1.0 / 3.0},
+	{Name: "yituyu", Weight: 1.0 / 3.0},
+}
 
 var jkImgRe = regexp.MustCompile(`<img[^>]+src="([^"]+)"`)
 
@@ -105,22 +112,21 @@ func jkFetchWP(ctx context.Context, base string, headers map[string]string, base
 	return imgs[rand.IntN(len(imgs))], nil
 }
 
-// JkPickImageURL picks an image URL from cosz.com/jk or jk.rs (50/50).
+// JkPickImageURL picks an image URL from the weighted /jk sources.
 func JkPickImageURL(ctx context.Context) (string, error) {
-	order := []string{"cosz", "jkrs"}
-	if rand.IntN(2) == 1 {
-		order = []string{"jkrs", "cosz"}
-	}
 	var errs []string
-	for _, source := range order {
+	for _, source := range WeightedOrder(jkWeights) {
 		jkThrottle.wait(ctx)
 		var (
 			img string
 			err error
 		)
-		if source == "cosz" {
+		switch source {
+		case "cosz":
 			img, err = jkFetchWP(ctx, CosCozBase, jkCoszHeaders, map[string]string{"categories": fmt.Sprintf("%d", JkCoszCat)})
-		} else {
+		case "yituyu":
+			img, err = fetchYituyuURL(ctx, YituyuJkTag)
+		default:
 			img, err = jkFetchWP(ctx, JkrsBase, jkrsHeaders, map[string]string{"categories_exclude": fmt.Sprintf("%d", JkrsExcludeCat)})
 		}
 		if err == nil && img != "" {
@@ -145,10 +151,20 @@ func JkDownload(ctx context.Context, imgURL string) (string, []byte, error) {
 		hdr = jkCoszHeaders
 	case strings.HasSuffix(host, "jk.rs"):
 		hdr = jkrsHeaders
+	case host == "yituyu.com" || strings.HasSuffix(host, ".yituyu.com"):
+		hdr = yituyuImageHeaders
 	default:
 		hdr = map[string]string{"User-Agent": BrowserUA, "Referer": JkrsBase + "/"}
 	}
-	resp, err := Get(ctx, imgURL, hdr, 60*time.Second)
+	var (
+		resp *HTTPResp
+		err  error
+	)
+	if host == "yituyu.com" || strings.HasSuffix(host, ".yituyu.com") {
+		resp, err = GetFastViaIPs(ctx, imgURL, hdr, 30*time.Second, 6)
+	} else {
+		resp, err = Get(ctx, imgURL, hdr, 60*time.Second)
+	}
 	if err != nil {
 		return "", nil, err
 	}

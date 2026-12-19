@@ -7,7 +7,9 @@ import (
 	"image/jpeg"
 	_ "image/png"
 	"math"
+	"strings"
 
+	"github.com/gen2brain/avif"
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 	_ "image/gif"
@@ -89,11 +91,62 @@ func telegramPhotoTarget(w, h int) (int, int, bool) {
 	return outW, outH, true
 }
 
+// isAVIF reports whether data looks like an AVIF image (ISOBMFF ftyp with an
+// avif/avis brand). Telegram does not accept AVIF photos, so they are always
+// transcoded to JPEG before upload.
+func isAVIF(data []byte) bool {
+	if len(data) < 16 || string(data[4:8]) != "ftyp" {
+		return false
+	}
+	head := data[8:min(len(data), 64)]
+	return strings.Contains(string(head), "avif") || strings.Contains(string(head), "avis")
+}
+
+// isWebP reports whether data is a RIFF/WEBP image.
+func isWebP(data []byte) bool {
+	return len(data) >= 12 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WEBP"
+}
+
 // prepareTelegramPhoto inspects image bytes and makes them acceptable as a
 // Telegram photo. It returns the original bytes when no change is needed,
-// a scaled (and re-encoded JPEG) copy when dimensions violate Telegram's
-// limits, or ok=false when the image should be sent as a document instead.
+// a JPEG copy (transcoded for AVIF or scaled/padded when dimensions violate
+// Telegram's limits), or ok=false when the image should be sent as a document.
 func prepareTelegramPhoto(data []byte) ([]byte, bool) {
+	return prepareTelegramPhotoMode(data, false)
+}
+
+// prepareTelegramAlbumPhoto is like prepareTelegramPhoto but additionally
+// transcodes WebP to JPEG. Telegram's sendMediaGroup is stricter about photo
+// formats than sendPhoto and rejects WebP album entries in practice.
+func prepareTelegramAlbumPhoto(data []byte) ([]byte, bool) {
+	return prepareTelegramPhotoMode(data, true)
+}
+
+func prepareTelegramPhotoMode(data []byte, transcodeWebP bool) ([]byte, bool) {
+	if isAVIF(data) {
+		src, err := avif.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, false
+		}
+		w, h := src.Bounds().Dx(), src.Bounds().Dy()
+		outW, outH, ok := telegramPhotoTarget(w, h)
+		if !ok {
+			return nil, false
+		}
+		return encodeTelegramJPEG(src, outW, outH)
+	}
+	if transcodeWebP && isWebP(data) {
+		src, _, err := image.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, false
+		}
+		w, h := src.Bounds().Dx(), src.Bounds().Dy()
+		outW, outH, ok := telegramPhotoTarget(w, h)
+		if !ok {
+			return nil, false
+		}
+		return encodeTelegramJPEG(src, outW, outH)
+	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, false
@@ -109,7 +162,12 @@ func prepareTelegramPhoto(data []byte) ([]byte, bool) {
 	if err != nil {
 		return nil, false
 	}
+	return encodeTelegramJPEG(src, outW, outH)
+}
 
+// encodeTelegramJPEG scales src to fit inside outW x outH (preserving aspect
+// ratio, white padding for extreme ratios) and encodes it as JPEG.
+func encodeTelegramJPEG(src image.Image, outW, outH int) ([]byte, bool) {
 	canvas := image.NewRGBA(image.Rect(0, 0, outW, outH))
 	stddraw.Draw(canvas, canvas.Bounds(), image.White, image.Point{}, stddraw.Src)
 

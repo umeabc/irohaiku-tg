@@ -1,6 +1,6 @@
 # NoneBot2 Telegram Bot（/opt/nonebot2）
 
-> **Go 版（当前部署）**：`cmd/irohaiku-bot` 使用 Go + telebot v4 重写，部署目录 `/opt/irohaiku-tg`，systemd unit `irohaiku-tg.service`，`.env` 变量与下文完全一致。构建：`go build -trimpath -ldflags "-s -w" -o irohaiku-bot ./cmd/irohaiku-bot`。
+> **Go 版（当前部署）**：`cmd/irohaiku-bot` 使用 Go + telebot v4 重写，部署目录 `/opt/irohaiku-tg`，systemd unit `irohaiku-tg.service`，`.env` 变量与下文完全一致。构建：`go build -tags nodynamic -trimpath -ldflags "-s -w" -o irohaiku-bot ./cmd/irohaiku-bot`（`nodynamic` 让 AVIF 解码走纯 Go WASM 路径，避免 purego 在 Linux 上依赖 glibc 的 libdl；Alpine 必须带此 tag）。
 > 下文保留原 Python / NoneBot2 版的说明；命令、文案、菜单、spoiler、AstrBot 桥接协议与配置项二者保持一致。区别仅在于实现与内存：Go 版空闲约 8~16MB（cgroup 约 8MB），Python 版约 73~91MB。
 > Go 版结构：`cmd/irohaiku-bot`（入口）、`internal/core`（命令模型）、`internal/commands`（各命令）、`internal/sources`（各站点抓取/API）、`internal/telegram`（telebot 前端）、`internal/bridge`（AstrBot 桥接 HTTP）、`internal/config`（`.env` 解析）。
 
@@ -63,28 +63,32 @@ DANBOORU_API_KEY=你的APIKey
   - 说明：`/setu` 未做跨请求去重（与 `/danbooru` 不同）；如需避免重复可后续加记录
   - R18 图片会加 Telegram spoiler 遮罩
 
-- `/cos`：随机获取一张 cosplay 图片并发送（只发图片，无文字），**四来源均分权重（各 25%）**：
+- `/cos`：随机获取一张 cosplay 图片并发送（只发图片，无文字），**六来源均分权重（各 1/6）**：
   - `/cos <数量>`：可选的前置数量（1~9），如 `/cos 9`；多张时合并为一条相册发送，每张间隔 1 秒；部分失败时附文字汇总；AstrBot 桥接调用忽略数量参数，始终只返回一张；相册发送前会自动修正超过 Telegram 图片尺寸限制的图片（缩放/补边，无法修正的以文档发送）
-  - **JKAPI 半次元 cosplay（25%）**：[bcy_cos](https://jkapi.com/doc/bcy_cos.html)，返回 JSON 的 `content` 图片地址；优先请求 `https://d-hk-01.aaapi.top/api/bcy_cos`（该域名当前对该接口返回 404），失败回退主域名 `https://jkapi.com/api/bcy_cos`；参数名为 `apiKey`
-  - **pandadiu.com（25%）**：抓取 COS 聚合分类（30 = 正片 31 + 场照 75）列表页随机页 → 随机帖子 → 帖子正文 `.con` 内随机图片；按站点建议限制抓取间隔≥1 秒；使用浏览器 UA + 3 次重试（跨境线路偶发超时）
-  - **cosz.com（25%）**：通过 WordPress REST API（`/wp-json/wp/v2/posts?categories=3`，Cosplay 分类）取随机页 → 随机帖子 → 正文 `.rendered` 内的图片（过滤 `/thumb/`）；浏览器 UA + 3 次重试，抓取间隔≥1 秒
-  - **a2cy.com（25%）**：抓取 `/acg/cos/` 分类列表（`index_N.html` 随机页）→ 随机文章（`/acg/cos/cosplay/...` 或 `/phone/list/cos/...`）→ 正文图库（`imgBox` / `cy_cosCon`）内随机一张本站图（`/d/file/`）；站点 DNS 在部分网络会返回不可达 CDN 节点，Go 版抓取时优先直连实测可达的边缘 IP（保留 SNI 校验），失败再回退系统 DNS；抓取间隔≥1 秒
+  - **JKAPI 半次元 cosplay**：[bcy_cos](https://jkapi.com/doc/bcy_cos.html)，返回 JSON 的 `content` 图片地址；优先请求 `https://d-hk-01.aaapi.top/api/bcy_cos`（该域名当前对该接口返回 404），失败回退主域名 `https://jkapi.com/api/bcy_cos`；参数名为 `apiKey`
+  - **pandadiu.com**：抓取 COS 聚合分类（30 = 正片 31 + 场照 75）列表页随机页 → 随机帖子 → 帖子正文 `.con` 内随机图片；按站点建议限制抓取间隔≥1 秒；使用浏览器 UA + 3 次重试（跨境线路偶发超时）
+  - **cosz.com**：通过 WordPress REST API（`/wp-json/wp/v2/posts?categories=3`，Cosplay 分类）取随机页 → 随机帖子 → 正文 `.rendered` 内的图片（过滤 `/thumb/`）；浏览器 UA + 3 次重试，抓取间隔≥1 秒
+  - **a2cy.com**：抓取 `/acg/cos/` 分类列表（`index_N.html` 随机页）→ 随机文章（`/acg/cos/cosplay/...` 或 `/phone/list/cos/...`）→ 正文图库（`imgBox` / `cy_cosCon`）内随机一张本站图（`/d/file/`）；站点 DNS 在部分网络会返回不可达 CDN 节点，Go 版抓取时优先直连实测可达的边缘 IP（保留 SNI 校验），失败再回退系统 DNS；抓取间隔≥1 秒
+  - **pangcy.net（胖次元）**：WordPress REST API（`/wp-json/wp/v2/posts?per_page=20&page=N&_fields=id,link,content,categories&categories_exclude=124`，排除 124 手办分类）取随机页 → 随机文章 → 正文 `content.rendered` 内随机图片（宿主 `pangcy.net` / `imgpanpan.vip` 且路径含 `/wp-content/uploads/`）；接口响应前带 PHP Warning HTML，解析时从第一个 `[` 起截取 JSON；抓取间隔≥1 秒
+  - **yituyu.com（艺图语，tag 46 Cosplay）**：抓取 `/tag/46/` 列表（`/tag/46/pN/` 随机页，总页数首次探测后缓存 6 小时）→ 随机相册 `/gallery/<id>/` → 相册内初始加载的图库图片（`gallerypic` 内 `data-img` / `data-src`）→ 随机一张；图片 CDN 会校验 Referer（使用 `https://www.yituyu.com/gallery/`）且 DNS 轮询的部分 IP 在当前网络不可达，Go 版下载时并发尝试多个解析 IP 取首个成功结果；抓取间隔≥1 秒
   - 按权重选出首选来源；失败时依次用剩余来源兜底，全部失败才报错
   - 图片在内存中下载并上传，不落盘；发送失败时自动降级为文档发送
 
-- `/jk`：随机抓取一张 JK 图片发送（只发图片），**双来源每次各 50% 概率**：
+- `/jk`：随机抓取一张 JK 图片发送（只发图片），**三来源均分权重（各 1/3）**：
   - `/jk <数量>`：可选的前置数量（1~9），如 `/jk 9`；多张时合并为一条相册发送，每张间隔 1 秒；部分失败时附文字汇总；AstrBot 桥接调用忽略数量参数，始终只返回一张；相册发送前同样会修正超限图片
   - **cosz.com/jk**：WP REST API `/wp-json/wp/v2/posts?categories=4`（JK 分类 id=4）
   - **jk.rs**：WP REST API `/wp-json/wp/v2/posts?categories_exclude=2`（全站，排除 Anime 分类 id=2）
+  - **yituyu.com（艺图语，tag 424 JK）**：同 `/cos` 的 yituyu 抓取逻辑，列表为 `/tag/424/`；相册初始图片随机一张，下载带 Referer 并支持多 IP 尝试
   - 两次请求用相同 `per_page=20`，读取 `X-WP-TotalPages` 随机页 → 随机帖子 → 正文随机图（过滤缩略图/主题资源）
   - 首选来源失败时自动用另一来源兜底；浏览器 UA + 3 次重试 + 抓取间隔 ≥ 1 秒；图片仅内存处理，不落盘
 
-- `/saoji`（隐藏命令，不在菜单和帮助中展示）：随机发送一张图片（图片始终带 Telegram spoiler 遮罩），**四来源每次按权重随机**：
+- `/saoji`（隐藏命令，不在菜单和帮助中展示）：随机发送一张图片（图片始终带 Telegram spoiler 遮罩），**五来源均分权重（各 20%）**：
   - `/saoji <数量>`：可选的前置数量（1~9），如 `/saoji 5`；多张时合成一条相册（media group）发送，图片仍带 spoiler
-  - **CoserLab**（50%）：通过 `coserlab.io` 的 WordPress REST API（`/wp-json/wp/v2/posts?per_page=20&_fields=id,link,content`）取随机页 → 随机文章 → 正文 `content.rendered` 内随机图片（`src` / `data-src`，限 `nian.nz` / `coserlab.io` 宿主且路径含 `/wp-content/`）
-  - **MissKON**（30%）：通过 `misskon.com` 的 WordPress REST API（`/wp-json/wp/v2/posts?per_page=20&_fields=id,link,content`）取随机页 → 随机文章 → 正文 `content.rendered` 内随机图片（`data-src` / `src`，宿主支持 misskon.com / mrcong.com / bp.blogspot.com）
-  - **Girl Atlas**（10%）：抓取 `www.girl-atlas.com/daily-updates` 的相册列表 → 随机相册 → 页内随机一张大图（`!lrg`）
-  - **Danryoku**（10%）：抓取 `danryoku.com` 的 `cosplay` / `japan` / `china` / `korea` / `taiwan` 分类 → 随机分类 → 随机页 → 随机文章 → 正文 `id="post-content"` 内随机图片（`data-lazy-src`）
+  - **CoserLab**：通过 `coserlab.io` 的 WordPress REST API（`/wp-json/wp/v2/posts?per_page=20&_fields=id,link,content`）取随机页 → 随机文章 → 正文 `content.rendered` 内随机图片（`src` / `data-src`，限 `nian.nz` / `coserlab.io` 宿主且路径含 `/wp-content/`）
+  - **MissKON**：通过 `misskon.com` 的 WordPress REST API（`/wp-json/wp/v2/posts?per_page=20&_fields=id,link,content`）取随机页 → 随机文章 → 正文 `content.rendered` 内随机图片（`data-src` / `src`，宿主支持 misskon.com / mrcong.com / bp.blogspot.com）
+  - **Girl Atlas**：抓取 `www.girl-atlas.com/daily-updates` 的相册列表 → 随机相册 → 页内随机一张大图（`!lrg`）
+  - **Danryoku**：抓取 `danryoku.com` 的 `cosplay` / `japan` / `china` / `korea` / `taiwan` 分类 → 随机分类 → 随机页 → 随机文章 → 正文 `id="post-content"` 内随机图片（`data-lazy-src`）
+  - **GalleryEpic**：抓取 `galleryepic.com/zh/cosplays/1` 图集列表（分页 `/zh/cosplays/N`，`/zh/cosplays/` 本身会 404）→ 随机列表页 → 随机图集 `/zh/cosplay/<id>` → 解析页面内嵌 JSON 的 `images` UUID 数组（全部图片；失败时回退 `<img>` 标签）→ 随机一张 `https://static.galleryepic.xyz/image/<uuid>`；图集图片为 WebP 或 AVIF，Telegram 前端对单张 WebP 直接发送、相册内 WebP 转 JPEG，AVIF 一律转 JPEG（纯 Go 解码）
   - 首选来源失败时按顺序用其它来源兜底；浏览器 UA + 3 次重试 + 抓取间隔 ≥ 1 秒；图片仅内存处理，不落盘
 
 - `/ip <ipaddr>`：调用 [ip-api.com](http://ip-api.com) 查询 IP 信息（一条文本消息）
@@ -151,9 +155,9 @@ systemctl disable --now nonebot2   # 停止并取消开机自启
 │   ├── basic.py         # 示例命令：/start /help /ping /echo
 │   ├── danbooru.py      # Danbooru 随机图插件
 │   ├── setu.py          # Lolicon 随机图插件
-│   ├── cos.py           # 四来源 cosplay 随机图插件
-│   ├── jk.py            # JK 随机图插件（cosz + jk.rs）
-│   ├── saoji.py         # CoserLab / MissKON / Girl Atlas / Danryoku 随机图插件（隐藏命令 /saoji）
+│   ├── cos.py           # 六来源 cosplay 随机图插件
+│   ├── jk.py            # JK 随机图插件（cosz + jk.rs + yituyu）
+│   ├── saoji.py         # CoserLab / MissKON / Girl Atlas / Danryoku / GalleryEpic 随机图插件（隐藏命令 /saoji）
 │   ├── ipinfo.py        # /ip IP 信息查询插件
 │   ├── imgsearch.py     # /imgsearch 多平台以图搜图插件
 │   └── nonebot_plugin_astrbot_bridge/   # AstrBot 桥接（远端执行+回传）

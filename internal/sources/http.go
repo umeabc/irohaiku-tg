@@ -119,9 +119,20 @@ func doViaIP(ctx context.Context, rawurl string, headers map[string]string, ip s
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	addr := net.JoinHostPort(ip, "443")
+	u, err := url.Parse(rawurl)
+	if err != nil {
+		return nil, err
+	}
+	origHost := u.Hostname()
 	tr := &http.Transport{
-		DialContext: func(dctx context.Context, network, _ string) (net.Conn, error) {
+		DialContext: func(dctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			if strings.EqualFold(host, origHost) {
+				addr = net.JoinHostPort(ip, port)
+			}
 			return (&net.Dialer{}).DialContext(dctx, network, addr)
 		},
 		ForceAttemptHTTP2: true,
@@ -148,6 +159,60 @@ func doViaIP(ctx context.Context, rawurl string, headers map[string]string, ip s
 		return nil, err
 	}
 	return &HTTPResp{Status: resp.StatusCode, Header: resp.Header, Body: data}, nil
+}
+
+// GetFastViaIPs resolves the URL hostname and races the first few A records in
+// parallel, keeping the URL hostname for Host/SNI/certificate checks. It is
+// used for image CDNs whose DNS rotates through IPs that are unreachable from
+// this network, so a single bad address does not stall the download. If the
+// URL is not HTTPS or no IP answers, it falls back to Get.
+func GetFastViaIPs(ctx context.Context, rawurl string, headers map[string]string, timeout time.Duration, maxIPs int) (*HTTPResp, error) {
+	u, err := url.Parse(rawurl)
+	if err != nil || u.Scheme != "https" || maxIPs < 1 {
+		return Get(ctx, rawurl, headers, timeout)
+	}
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", u.Hostname())
+	if err != nil || len(ips) == 0 {
+		return Get(ctx, rawurl, headers, timeout)
+	}
+	if len(ips) > maxIPs {
+		ips = ips[:maxIPs]
+	}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	type result struct {
+		resp *HTTPResp
+		err  error
+	}
+	ch := make(chan result, len(ips))
+	for _, ip := range ips {
+		go func(ip string) {
+			resp, err := doViaIP(cctx, rawurl, headers, ip, timeout)
+			ch <- result{resp, err}
+		}(ip.String())
+	}
+	var last error
+	for i := 0; i < len(ips); i++ {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case r := <-ch:
+			if r.err == nil && r.resp != nil && r.resp.Status == 200 {
+				return r.resp, nil
+			}
+			if r.err != nil {
+				last = r.err
+			} else if r.resp != nil {
+				last = fmt.Errorf("HTTP %d", r.resp.Status)
+			}
+		}
+	}
+	if resp, err := Get(ctx, rawurl, headers, timeout); err == nil {
+		return resp, nil
+	} else if last == nil {
+		last = err
+	}
+	return nil, fmt.Errorf("请求失败：%v", last)
 }
 
 // Sleep waits for d or until ctx is done.
