@@ -17,6 +17,14 @@ func saojiHandler(cfg *config.Config) core.Handler {
 		if err != nil {
 			return core.TextResult(err.Error()), nil
 		}
+		fetchers := map[string]imageFetcher{}
+		for _, src := range sources.SaojiSourceOrder() {
+			src := src
+			fetchers[src] = retryOnNotFound(
+				func(c context.Context) (string, error) { return sources.SaojiPickFromSource(c, src) },
+				sources.SaojiDownload,
+			)
+		}
 		var (
 			items    []core.Item
 			failures []string
@@ -26,15 +34,9 @@ func saojiHandler(cfg *config.Config) core.Handler {
 			if i > 0 {
 				sources.Sleep(ctx, time.Second)
 			}
-			url, err := sources.SaojiPickImageURL(ctx)
+			name, data, err := fetchOneImageDefault(ctx, sources.SaojiSourceOrder(), fetchers)
 			if err != nil {
 				slog.Error("Saoji: 获取失败", "err", err)
-				failures = append(failures, err.Error())
-				continue
-			}
-			name, data, err := sources.SaojiDownload(ctx, url)
-			if err != nil {
-				slog.Error("Saoji: 下载失败", "err", err)
 				failures = append(failures, err.Error())
 				continue
 			}

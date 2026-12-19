@@ -27,15 +27,23 @@ func cosbooruHandler() core.Handler {
 			if i > 0 {
 				sources.Sleep(ctx, time.Second)
 			}
-			post, err := sources.PickCosbooruPost(ctx, tags)
-			if err != nil {
-				slog.Error("Cosbooru: 获取失败", "tags", tags, "err", err)
-				failures = append(failures, err.Error())
-				continue
+			var (
+				post sources.CosbooruPost
+				name string
+				data []byte
+			)
+			for attempt := 0; attempt < 2; attempt++ {
+				post, err = sources.PickCosbooruPost(ctx, tags)
+				if err != nil {
+					break
+				}
+				name, data, err = sources.DownloadCosbooruImage(ctx, post)
+				if err == nil || !sources.IsHTTPNotFound(err) {
+					break
+				}
 			}
-			name, data, err := sources.DownloadCosbooruImage(ctx, post)
 			if err != nil {
-				slog.Error("Cosbooru: 下载失败", "id", post.ID, "err", err)
+				slog.Error("Cosbooru: 获取或下载失败", "tags", tags, "id", post.ID, "err", err)
 				failures = append(failures, err.Error())
 				continue
 			}

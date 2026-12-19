@@ -43,15 +43,23 @@ func danbooruHandler(cfg *config.Config) core.Handler {
 			if i > 0 {
 				sources.Sleep(ctx, time.Second)
 			}
-			post, err := sources.PickDanbooruPost(ctx, tags, cfg.DanbooruLogin, cfg.DanbooruKey)
-			if err != nil {
-				slog.Error("Danbooru: 获取失败", "tags", tags, "err", err)
-				failures = append(failures, err.Error())
-				continue
+			var (
+				post sources.DanbooruPost
+				name string
+				data []byte
+			)
+			for attempt := 0; attempt < 2; attempt++ {
+				post, err = sources.PickDanbooruPost(ctx, tags, cfg.DanbooruLogin, cfg.DanbooruKey)
+				if err != nil {
+					break
+				}
+				name, data, err = sources.DownloadDanbooruImage(ctx, post)
+				if err == nil || !sources.IsHTTPNotFound(err) {
+					break
+				}
 			}
-			name, data, err := sources.DownloadDanbooruImage(ctx, post)
 			if err != nil {
-				slog.Error("Danbooru: 下载失败", "id", post.ID, "err", err)
+				slog.Error("Danbooru: 获取或下载失败", "tags", tags, "id", post.ID, "err", err)
 				failures = append(failures, err.Error())
 				continue
 			}

@@ -494,33 +494,49 @@ func fetchCosA2cy(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("a2cy 没有可用图片（%s）", reason)
 }
 
+// CosSourceOrder returns the weighted /cos source order (primary first).
+func CosSourceOrder() []string {
+	return WeightedOrder(cosWeights)
+}
+
+// CosPickFromSource picks an image URL from one specific /cos source.
+func CosPickFromSource(ctx context.Context, source, jkapiKey string) (string, error) {
+	var (
+		imgURL string
+		err    error
+	)
+	switch source {
+	case "pandadiu":
+		cosPDDThrottle.wait(ctx)
+		imgURL, err = fetchCosPandadiu(ctx)
+	case "cosz":
+		cosCozThrottle.wait(ctx)
+		imgURL, err = fetchCosCoz(ctx)
+	case "a2cy":
+		cosA2cyThrottle.wait(ctx)
+		imgURL, err = fetchCosA2cy(ctx)
+	case "pangcy":
+		pangcyThrottle.wait(ctx)
+		imgURL, err = fetchPangcyURL(ctx)
+	case "yituyu":
+		yituyuThrottle.wait(ctx)
+		imgURL, err = fetchYituyuURL(ctx, YituyuCosTag)
+	case "jkapi":
+		imgURL, err = fetchCosJKAPI(ctx, jkapiKey)
+	default:
+		err = fmt.Errorf("未知来源 %s", source)
+	}
+	if err == nil && imgURL == "" {
+		err = fmt.Errorf("%s 未返回图片", source)
+	}
+	return imgURL, err
+}
+
 // CosPickImageURL picks an image URL from the weighted sources.
 func CosPickImageURL(ctx context.Context, jkapiKey string) (string, error) {
 	var errs []string
-	for _, source := range WeightedOrder(cosWeights) {
-		var (
-			imgURL string
-			err    error
-		)
-		switch source {
-		case "pandadiu":
-			cosPDDThrottle.wait(ctx)
-			imgURL, err = fetchCosPandadiu(ctx)
-		case "cosz":
-			cosCozThrottle.wait(ctx)
-			imgURL, err = fetchCosCoz(ctx)
-		case "a2cy":
-			cosA2cyThrottle.wait(ctx)
-			imgURL, err = fetchCosA2cy(ctx)
-		case "pangcy":
-			pangcyThrottle.wait(ctx)
-			imgURL, err = fetchPangcyURL(ctx)
-		case "yituyu":
-			yituyuThrottle.wait(ctx)
-			imgURL, err = fetchYituyuURL(ctx, YituyuCosTag)
-		default:
-			imgURL, err = fetchCosJKAPI(ctx, jkapiKey)
-		}
+	for _, source := range CosSourceOrder() {
+		imgURL, err := CosPickFromSource(ctx, source, jkapiKey)
 		if err == nil && imgURL != "" {
 			return imgURL, nil
 		}
@@ -563,7 +579,7 @@ func CosDownload(ctx context.Context, imgURL string) (string, []byte, error) {
 	case isA2cy:
 		resp, err = GetViaIPs(ctx, imgURL, hdr, 30*time.Second, cosA2cyIPs)
 	case isYituyu:
-		resp, err = GetFastViaIPs(ctx, imgURL, hdr, 30*time.Second, 6)
+		resp, err = GetSequentialViaIPs(ctx, imgURL, hdr, 20*time.Second, 6)
 	default:
 		resp, err = Get(ctx, imgURL, hdr, 60*time.Second)
 	}

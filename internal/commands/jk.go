@@ -18,6 +18,14 @@ func jkHandler(cfg *config.Config) core.Handler {
 		if err != nil {
 			return core.TextResult(err.Error()), nil
 		}
+		fetchers := map[string]imageFetcher{}
+		for _, src := range sources.JkSourceOrder() {
+			src := src
+			fetchers[src] = retryOnNotFound(
+				func(c context.Context) (string, error) { return sources.JkPickFromSource(c, src) },
+				sources.JkDownload,
+			)
+		}
 		var (
 			items    []core.Item
 			failures []string
@@ -27,15 +35,9 @@ func jkHandler(cfg *config.Config) core.Handler {
 			if i > 0 {
 				sources.Sleep(ctx, time.Second)
 			}
-			url, err := sources.JkPickImageURL(ctx)
+			name, data, err := fetchOneImageDefault(ctx, sources.JkSourceOrder(), fetchers)
 			if err != nil {
 				slog.Error("JK: 获取失败", "err", err)
-				failures = append(failures, err.Error())
-				continue
-			}
-			name, data, err := sources.JkDownload(ctx, url)
-			if err != nil {
-				slog.Error("JK: 下载失败", "err", err)
 				failures = append(failures, err.Error())
 				continue
 			}

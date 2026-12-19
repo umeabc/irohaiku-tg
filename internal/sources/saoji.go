@@ -497,27 +497,43 @@ func pickCoserLabURL(ctx context.Context) (string, error) {
 // ---------------- dispatch ----------------
 
 // SaojiPickImageURL picks an image URL using the weighted sources.
+// SaojiSourceOrder returns the weighted /saoji source order (primary first).
+func SaojiSourceOrder() []string {
+	return WeightedOrder(saojiWeights)
+}
+
+// SaojiPickFromSource picks an image URL from one specific /saoji source.
+func SaojiPickFromSource(ctx context.Context, source string) (string, error) {
+	saojiThrottle.wait(ctx)
+	var (
+		imgURL string
+		err    error
+	)
+	switch source {
+	case "danryoku":
+		imgURL, err = pickDanryokuURL(ctx)
+	case "misskon":
+		imgURL, err = pickMisskonURL(ctx)
+	case "coserlab":
+		imgURL, err = pickCoserLabURL(ctx)
+	case "galleryepic":
+		galleryEpicThrottle.wait(ctx)
+		imgURL, err = pickGalleryEpicURL(ctx)
+	case "girlatlas":
+		imgURL, err = pickGirlAtlasURL(ctx)
+	default:
+		err = fmt.Errorf("未知来源 %s", source)
+	}
+	if err == nil && imgURL == "" {
+		err = fmt.Errorf("%s 未返回图片", source)
+	}
+	return imgURL, err
+}
+
 func SaojiPickImageURL(ctx context.Context) (string, error) {
 	var errs []string
-	for _, source := range WeightedOrder(saojiWeights) {
-		saojiThrottle.wait(ctx)
-		var (
-			imgURL string
-			err    error
-		)
-		switch source {
-		case "danryoku":
-			imgURL, err = pickDanryokuURL(ctx)
-		case "misskon":
-			imgURL, err = pickMisskonURL(ctx)
-		case "coserlab":
-			imgURL, err = pickCoserLabURL(ctx)
-		case "galleryepic":
-			galleryEpicThrottle.wait(ctx)
-			imgURL, err = pickGalleryEpicURL(ctx)
-		default:
-			imgURL, err = pickGirlAtlasURL(ctx)
-		}
+	for _, source := range SaojiSourceOrder() {
+		imgURL, err := SaojiPickFromSource(ctx, source)
 		if err == nil && imgURL != "" {
 			return imgURL, nil
 		}

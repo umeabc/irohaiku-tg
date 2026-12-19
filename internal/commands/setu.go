@@ -30,15 +30,23 @@ func setuHandler(cfg *config.Config) core.Handler {
 			if i > 0 {
 				sources.Sleep(ctx, time.Second)
 			}
-			post, err := sources.FetchSetuPost(ctx, r18, aiType, tags)
-			if err != nil {
-				slog.Error("Setu: 获取失败", "r18", r18, "aiType", aiType, "tags", tags, "err", err)
-				failures = append(failures, err.Error())
-				continue
+			var (
+				post *sources.SetuItem
+				name string
+				data []byte
+			)
+			for attempt := 0; attempt < 2; attempt++ {
+				post, err = sources.FetchSetuPost(ctx, r18, aiType, tags)
+				if err != nil {
+					break
+				}
+				name, data, err = sources.DownloadSetuImage(ctx, post)
+				if err == nil || !sources.IsHTTPNotFound(err) {
+					break
+				}
 			}
-			name, data, err := sources.DownloadSetuImage(ctx, post)
 			if err != nil {
-				slog.Error("Setu: 图片下载失败", "pid", post.PID, "r18", post.R18, "aiType", post.AIType, "urls", post.URLs, "err", err)
+				slog.Error("Setu: 获取或图片下载失败", "r18", r18, "aiType", aiType, "tags", tags, "err", err)
 				failures = append(failures, err.Error())
 				continue
 			}

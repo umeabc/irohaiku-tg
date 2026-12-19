@@ -72,8 +72,8 @@ DANBOORU_API_KEY=你的APIKey
   - **cosz.com**：通过 WordPress REST API（`/wp-json/wp/v2/posts?categories=3`，Cosplay 分类）取随机页 → 随机帖子 → 正文 `.rendered` 内的图片（过滤 `/thumb/`）；浏览器 UA + 3 次重试，抓取间隔≥1 秒
   - **a2cy.com**：抓取 `/acg/cos/` 分类列表（`index_N.html` 随机页）→ 随机文章（`/acg/cos/cosplay/...` 或 `/phone/list/cos/...`）→ 正文图库（`imgBox` / `cy_cosCon`）内随机一张本站图（`/d/file/`）；站点 DNS 在部分网络会返回不可达 CDN 节点，Go 版抓取时优先直连实测可达的边缘 IP（保留 SNI 校验），失败再回退系统 DNS；抓取间隔≥1 秒
   - **pangcy.net（胖次元）**：WordPress REST API（`/wp-json/wp/v2/posts?per_page=20&page=N&_fields=id,link,content,categories&categories_exclude=124`，排除 124 手办分类）取随机页 → 随机文章 → 正文 `content.rendered` 内随机图片（宿主 `pangcy.net` / `imgpanpan.vip` 且路径含 `/wp-content/uploads/`）；接口响应前带 PHP Warning HTML，解析时从第一个 `[` 起截取 JSON；抓取间隔≥1 秒
-  - **yituyu.com（艺图语，tag 46 Cosplay）**：抓取 `/tag/46/` 列表（`/tag/46/pN/` 随机页，总页数首次探测后缓存 6 小时）→ 随机相册 `/gallery/<id>/` → 相册内初始加载的图库图片（`gallerypic` 内 `data-img` / `data-src`）→ 随机一张；图片 CDN 会校验 Referer（使用 `https://www.yituyu.com/gallery/`）且 DNS 轮询的部分 IP 在当前网络不可达，Go 版下载时并发尝试多个解析 IP 取首个成功结果；抓取间隔≥1 秒
-  - 按权重选出首选来源；失败时依次用剩余来源兜底，全部失败才报错
+  - **yituyu.com（艺图语，tag 46 Cosplay）**：抓取 `/tag/46/` 列表（`/tag/46/pN/` 随机页，总页数首次探测后缓存 6 小时）→ 随机相册 `/gallery/<id>/` → 相册内初始加载的图库图片（`gallerypic` 内 `data-img` / `data-src`）→ 随机一张；图片 CDN 会校验 Referer（使用 `https://www.yituyu.com/gallery/`）且 DNS 轮询的部分 IP 在当前网络不可达，Go 版下载时按随机顺序逐个 IP 以短连接超时尝试（不并发连接同一站点，避免 CDN 限流）；抓取间隔≥1 秒
+  - 并发获取：按权重选出首选来源（成功则优先采用，保持来源权重）；其余来源在约 1.5 秒后并行作为备份启动，首选失败或超过预算（JKAPI 42 秒，其它 25 秒）时取首个成功备份；单张图片整体预算 50 秒；下载返回 HTTP 404 时自动重新抽一张（同一来源最多 3 次）；全部失败才报错
   - 图片在内存中下载并上传，不落盘；发送失败时自动降级为文档发送
 
 - `/jk`：随机抓取一张 JK 图片发送（只发图片），**三来源均分权重（各 1/3）**：
@@ -82,7 +82,7 @@ DANBOORU_API_KEY=你的APIKey
   - **jk.rs**：WP REST API `/wp-json/wp/v2/posts?categories_exclude=2`（全站，排除 Anime 分类 id=2）
   - **yituyu.com（艺图语，tag 424 JK）**：同 `/cos` 的 yituyu 抓取逻辑，列表为 `/tag/424/`；相册初始图片随机一张，下载带 Referer 并支持多 IP 尝试
   - 两次请求用相同 `per_page=20`，读取 `X-WP-TotalPages` 随机页 → 随机帖子 → 正文随机图（过滤缩略图/主题资源）
-  - 首选来源失败时自动用另一来源兜底；浏览器 UA + 3 次重试 + 抓取间隔 ≥ 1 秒；图片仅内存处理，不落盘
+  - 与 `/cos` 相同的并发备份 + 404 重抽逻辑；浏览器 UA + 抓取间隔 ≥ 1 秒；图片仅内存处理，不落盘
 
 - `/saoji`（隐藏命令，不在菜单和帮助中展示）：随机发送一张图片（图片始终带 Telegram spoiler 遮罩），**五来源均分权重（各 20%）**：
   - `/saoji <数量>`：可选的前置数量（1~9），如 `/saoji 5`；多张时合成一条相册（media group）发送，图片仍带 spoiler
@@ -91,7 +91,7 @@ DANBOORU_API_KEY=你的APIKey
   - **Girl Atlas**：抓取 `www.girl-atlas.com/daily-updates` 的相册列表 → 随机相册 → 页内随机一张大图（`!lrg`）
   - **Danryoku**：抓取 `danryoku.com` 的 `cosplay` / `japan` / `china` / `korea` / `taiwan` 分类 → 随机分类 → 随机页 → 随机文章 → 正文 `id="post-content"` 内随机图片（`data-lazy-src`）
   - **GalleryEpic**：抓取 `galleryepic.com/zh/cosplays/1` 图集列表（分页 `/zh/cosplays/N`，`/zh/cosplays/` 本身会 404）→ 随机列表页 → 随机图集 `/zh/cosplay/<id>` → 解析页面内嵌 JSON 的 `images` UUID 数组（全部图片；失败时回退 `<img>` 标签）→ 随机一张 `https://static.galleryepic.xyz/image/<uuid>`；图集图片为 WebP 或 AVIF，Telegram 前端对单张 WebP 直接发送、相册内 WebP 转 JPEG，AVIF 一律转 JPEG（纯 Go 解码）
-  - 首选来源失败时按顺序用其它来源兜底；浏览器 UA + 3 次重试 + 抓取间隔 ≥ 1 秒；图片仅内存处理，不落盘
+  - 与 `/cos` 相同的并发备份 + 404 重抽逻辑；浏览器 UA + 抓取间隔 ≥ 1 秒；图片仅内存处理，不落盘
 
 - `/ip <ipaddr>`：调用 [ip-api.com](http://ip-api.com) 查询 IP 信息（一条文本消息）
   - 输出：IP、国家/地区、省/州、城市、邮编、时区、ISP、组织、ASN、反向 DNS、经纬度，以及代理/移动网络/数据中心标记
@@ -125,7 +125,7 @@ ASTRBOT_BRIDGE_TOKEN=<与 AstrBot 侧 config 的 token 一致>
 ASTRBOT_BRIDGE_USER_ID=<你的 Telegram 用户 ID>
 ASTRBOT_BRIDGE_CHAT_TYPE=private
 ASTRBOT_BRIDGE_ALLOWED_COMMANDS=["danbooru", "cosbooru", "ip", "jk", "cos"]
-ASTRBOT_BRIDGE_TIMEOUT_SECONDS=60
+ASTRBOT_BRIDGE_TIMEOUT_SECONDS=85
 ASTRBOT_BRIDGE_MAX_IMAGE_BYTES=10485760
 ASTRBOT_BRIDGE_MAX_IMAGES=10
 ```

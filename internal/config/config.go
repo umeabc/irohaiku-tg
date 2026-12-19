@@ -133,9 +133,9 @@ func Load(envFile string) (*Config, error) {
 	l := &loader{file: fileVals}
 
 	cfg := &Config{
-		Proxy:     l.get("TELEGRAM_PROXY", ""),
-		JkapiKey:  strings.TrimSpace(l.get("JKAPI_KEY", "")),
-		SaucenaoKey: strings.TrimSpace(l.get("SAUCENAO_API_KEY", "")),
+		Proxy:         l.get("TELEGRAM_PROXY", ""),
+		JkapiKey:      strings.TrimSpace(l.get("JKAPI_KEY", "")),
+		SaucenaoKey:   strings.TrimSpace(l.get("SAUCENAO_API_KEY", "")),
 		DanbooruLogin: l.get("DANBOORU_LOGIN", ""),
 		DanbooruKey:   l.get("DANBOORU_API_KEY", ""),
 
@@ -179,12 +179,12 @@ func Load(envFile string) (*Config, error) {
 	if cfg.BridgeChatID, err = l.getInt64("ASTRBOT_BRIDGE_CHAT_ID", 0); err != nil {
 		return nil, err
 	}
-	timeoutSeconds, err := l.getFloat("ASTRBOT_BRIDGE_TIMEOUT_SECONDS", 25)
+	timeoutSeconds, err := l.getFloat("ASTRBOT_BRIDGE_TIMEOUT_SECONDS", 85)
 	if err != nil {
 		return nil, err
 	}
 	if timeoutSeconds <= 0 {
-		timeoutSeconds = 25
+		timeoutSeconds = 85
 	}
 	cfg.BridgeTimeout = time.Duration(timeoutSeconds * float64(time.Second))
 

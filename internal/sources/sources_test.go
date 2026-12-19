@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestParseDanbooruArgs(t *testing.T) {
@@ -175,6 +177,29 @@ func TestFetchSetuPostSendsJSONBody(t *testing.T) {
 	}
 	if item.PID != 42 || !item.R18 {
 		t.Errorf("unexpected item: %+v", item)
+	}
+}
+
+func TestGetNotFoundFailsFast(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	_, err := Get(context.Background(), srv.URL+"/missing.jpg", nil, 2*time.Second)
+	if err == nil {
+		t.Fatal("expected error for 404")
+	}
+	if !IsHTTPNotFound(err) {
+		t.Errorf("IsHTTPNotFound(%v) = false; want true", err)
+	}
+	if hits.Load() != 1 {
+		t.Errorf("404 request count = %d; want 1 (no retry)", hits.Load())
+	}
+	if got := err.Error(); got != "请求失败：HTTP 404" {
+		t.Errorf("error text = %q; want 请求失败：HTTP 404", got)
 	}
 }
 

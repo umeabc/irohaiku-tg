@@ -18,6 +18,16 @@ func cosHandler(cfg *config.Config) core.Handler {
 		if err != nil {
 			return core.TextResult(err.Error()), nil
 		}
+		fetchers := map[string]imageFetcher{}
+		for _, src := range sources.CosSourceOrder() {
+			// All sources are returned by CosSourceOrder; the map is then used
+			// with a fresh weighted order for each image below.
+			src := src
+			fetchers[src] = retryOnNotFound(
+				func(c context.Context) (string, error) { return sources.CosPickFromSource(c, src, cfg.JkapiKey) },
+				sources.CosDownload,
+			)
+		}
 		var (
 			items    []core.Item
 			failures []string
@@ -27,15 +37,9 @@ func cosHandler(cfg *config.Config) core.Handler {
 			if i > 0 {
 				sources.Sleep(ctx, time.Second)
 			}
-			url, err := sources.CosPickImageURL(ctx, cfg.JkapiKey)
+			name, data, err := fetchOneImageDefault(ctx, sources.CosSourceOrder(), fetchers)
 			if err != nil {
 				slog.Error("Cos: 获取失败", "err", err)
-				failures = append(failures, err.Error())
-				continue
-			}
-			name, data, err := sources.CosDownload(ctx, url)
-			if err != nil {
-				slog.Error("Cos: 下载失败", "err", err)
 				failures = append(failures, err.Error())
 				continue
 			}

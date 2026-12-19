@@ -114,23 +114,39 @@ func jkFetchWP(ctx context.Context, base string, headers map[string]string, base
 	return imgs[rand.IntN(len(imgs))], nil
 }
 
+// JkSourceOrder returns the weighted /jk source order (primary first).
+func JkSourceOrder() []string {
+	return WeightedOrder(jkWeights)
+}
+
+// JkPickFromSource picks an image URL from one specific /jk source.
+func JkPickFromSource(ctx context.Context, source string) (string, error) {
+	jkThrottle.wait(ctx)
+	var (
+		img string
+		err error
+	)
+	switch source {
+	case "cosz":
+		img, err = jkFetchWP(ctx, CosCozBase, jkCoszHeaders, map[string]string{"categories": fmt.Sprintf("%d", JkCoszCat)})
+	case "yituyu":
+		img, err = fetchYituyuURL(ctx, YituyuJkTag)
+	case "jkrs":
+		img, err = jkFetchWP(ctx, JkrsBase, jkrsHeaders, map[string]string{"categories_exclude": fmt.Sprintf("%d", JkrsExcludeCat)})
+	default:
+		err = fmt.Errorf("未知来源 %s", source)
+	}
+	if err == nil && img == "" {
+		err = fmt.Errorf("%s 未返回图片", source)
+	}
+	return img, err
+}
+
 // JkPickImageURL picks an image URL from the weighted /jk sources.
 func JkPickImageURL(ctx context.Context) (string, error) {
 	var errs []string
-	for _, source := range WeightedOrder(jkWeights) {
-		jkThrottle.wait(ctx)
-		var (
-			img string
-			err error
-		)
-		switch source {
-		case "cosz":
-			img, err = jkFetchWP(ctx, CosCozBase, jkCoszHeaders, map[string]string{"categories": fmt.Sprintf("%d", JkCoszCat)})
-		case "yituyu":
-			img, err = fetchYituyuURL(ctx, YituyuJkTag)
-		default:
-			img, err = jkFetchWP(ctx, JkrsBase, jkrsHeaders, map[string]string{"categories_exclude": fmt.Sprintf("%d", JkrsExcludeCat)})
-		}
+	for _, source := range JkSourceOrder() {
+		img, err := JkPickFromSource(ctx, source)
 		if err == nil && img != "" {
 			return img, nil
 		}
@@ -163,7 +179,7 @@ func JkDownload(ctx context.Context, imgURL string) (string, []byte, error) {
 		err  error
 	)
 	if host == "yituyu.com" || strings.HasSuffix(host, ".yituyu.com") {
-		resp, err = GetFastViaIPs(ctx, imgURL, hdr, 30*time.Second, 6)
+		resp, err = GetSequentialViaIPs(ctx, imgURL, hdr, 20*time.Second, 6)
 	} else {
 		resp, err = Get(ctx, imgURL, hdr, 60*time.Second)
 	}

@@ -23,6 +23,8 @@ irohaiku_bot：Telegram 图片 / 查询机器人，使用 **Go + telebot v4** �
 
 图片上传格式：所有下载到的图片统一处理（JPEG 原样保留；**GIF 不转换**，Telegram 端作为动图发送；PNG / WebP / AVIF / BMP / TIFF 等其它格式解码后转成 JPEG，透明背景铺白，质量 85）。超过 Telegram 照片尺寸限制的 JPEG 会按比例缩放/补边。
 
+获取策略：`/cos`、`/jk`、`/saoji` 按权重选首选来源，首选成功优先采用（保持权重）；其余来源约 1.5 秒后并行作为备份启动，首选失败或超时（JKAPI 42 秒、其它 25 秒）时取首个成功备份；单张整体预算 50 秒。下载遇到 HTTP 404 会自动重抽一张（同一来源最多 3 次）；`/danbooru`、`/cosbooru`、`/setu` 下载遇到 404 也会重抽一次。AstrBot 桥接超时服务端默认 85 秒（AstrBot 插件超时 90 秒）。
+
 ## 构建
 
 需要 Go 1.22+：

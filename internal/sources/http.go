@@ -5,8 +5,10 @@ package sources
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -26,6 +28,22 @@ const (
 const maxBodyBytes = 32 << 20
 
 var httpClient = &http.Client{}
+
+// HTTPStatusError is returned when a request receives a definitive non-200
+// response that should not be retried (currently HTTP 404).
+type HTTPStatusError struct {
+	Status int
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("请求失败：HTTP %d", e.Status)
+}
+
+// IsHTTPNotFound reports whether err is an HTTP 404 response.
+func IsHTTPNotFound(err error) bool {
+	var se *HTTPStatusError
+	return errors.As(err, &se) && se.Status == 404
+}
 
 // HTTPResp is a fully read HTTP response.
 type HTTPResp struct {
@@ -73,6 +91,9 @@ func Get(ctx context.Context, rawurl string, headers map[string]string, timeout 
 		if err == nil && resp.Status == 200 {
 			return resp, nil
 		}
+		if err == nil && resp.Status == 404 {
+			return nil, &HTTPStatusError{Status: 404}
+		}
 		if err == nil {
 			last = fmt.Errorf("HTTP %d", resp.Status)
 		} else {
@@ -96,6 +117,9 @@ func GetViaIPs(ctx context.Context, rawurl string, headers map[string]string, ti
 		if err == nil && resp.Status == 200 {
 			return resp, nil
 		}
+		if err == nil && resp.Status == 404 {
+			return nil, &HTTPStatusError{Status: 404}
+		}
 		if err != nil {
 			last = err
 		} else {
@@ -107,7 +131,14 @@ func GetViaIPs(ctx context.Context, rawurl string, headers map[string]string, ti
 	if err == nil && resp.Status == 200 {
 		return resp, nil
 	}
+	if err == nil && resp.Status == 404 {
+		return nil, &HTTPStatusError{Status: 404}
+	}
 	if err != nil {
+		var se *HTTPStatusError
+		if errors.As(err, &se) {
+			return nil, err
+		}
 		last = err
 	} else {
 		last = fmt.Errorf("HTTP %d", resp.Status)
@@ -161,12 +192,13 @@ func doViaIP(ctx context.Context, rawurl string, headers map[string]string, ip s
 	return &HTTPResp{Status: resp.StatusCode, Header: resp.Header, Body: data}, nil
 }
 
-// GetFastViaIPs resolves the URL hostname and races the first few A records in
-// parallel, keeping the URL hostname for Host/SNI/certificate checks. It is
-// used for image CDNs whose DNS rotates through IPs that are unreachable from
-// this network, so a single bad address does not stall the download. If the
-// URL is not HTTPS or no IP answers, it falls back to Get.
-func GetFastViaIPs(ctx context.Context, rawurl string, headers map[string]string, timeout time.Duration, maxIPs int) (*HTTPResp, error) {
+// GetSequentialViaIPs resolves the URL hostname and dials the A records one by
+// one with a short per-IP connect timeout, keeping the URL hostname for
+// Host/SNI/certificate checks. Sequential (instead of parallel) connections
+// avoid image CDNs that throttle/block multiple simultaneous connections from
+// the same client, while a short per-IP timeout skips dead addresses quickly.
+// If the URL is not HTTPS or no IP answers, it falls back to Get.
+func GetSequentialViaIPs(ctx context.Context, rawurl string, headers map[string]string, timeout time.Duration, maxIPs int) (*HTTPResp, error) {
 	u, err := url.Parse(rawurl)
 	if err != nil || u.Scheme != "https" || maxIPs < 1 {
 		return Get(ctx, rawurl, headers, timeout)
@@ -175,44 +207,70 @@ func GetFastViaIPs(ctx context.Context, rawurl string, headers map[string]string
 	if err != nil || len(ips) == 0 {
 		return Get(ctx, rawurl, headers, timeout)
 	}
+	// DNS order may put dead addresses first; try a random subset/order.
+	rand.Shuffle(len(ips), func(i, j int) { ips[i], ips[j] = ips[j], ips[i] })
 	if len(ips) > maxIPs {
 		ips = ips[:maxIPs]
 	}
+	origHost := u.Hostname()
+	tr := &http.Transport{
+		DialContext: func(dctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			if !strings.EqualFold(host, origHost) {
+				return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(dctx, network, addr)
+			}
+			var lastErr error
+			for _, ip := range ips {
+				if dctx.Err() != nil {
+					return nil, dctx.Err()
+				}
+				conn, err := (&net.Dialer{Timeout: 4 * time.Second}).DialContext(
+					dctx, network, net.JoinHostPort(ip.String(), port))
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			if lastErr == nil {
+				lastErr = fmt.Errorf("没有可用 IP")
+			}
+			return nil, lastErr
+		},
+		ForceAttemptHTTP2: true,
+	}
+	defer tr.CloseIdleConnections()
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	type result struct {
-		resp *HTTPResp
-		err  error
+
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, rawurl, nil)
+	if err != nil {
+		return nil, err
 	}
-	ch := make(chan result, len(ips))
-	for _, ip := range ips {
-		go func(ip string) {
-			resp, err := doViaIP(cctx, rawurl, headers, ip, timeout)
-			ch <- result{resp, err}
-		}(ip.String())
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
-	var last error
-	for i := 0; i < len(ips); i++ {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case r := <-ch:
-			if r.err == nil && r.resp != nil && r.resp.Status == 200 {
-				return r.resp, nil
-			}
-			if r.err != nil {
-				last = r.err
-			} else if r.resp != nil {
-				last = fmt.Errorf("HTTP %d", r.resp.Status)
-			}
+	resp, err := (&http.Client{Transport: tr}).Do(req)
+	if err != nil {
+		if cctx.Err() != nil {
+			return nil, fmt.Errorf("请求超时")
 		}
+		return nil, fmt.Errorf("请求失败：%v", err)
 	}
-	if resp, err := Get(ctx, rawurl, headers, timeout); err == nil {
-		return resp, nil
-	} else if last == nil {
-		last = err
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("请求失败：%v", last)
+	if resp.StatusCode == 404 {
+		return nil, &HTTPStatusError{Status: 404}
+	}
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("请求失败：HTTP %d", resp.StatusCode)
+	}
+	return &HTTPResp{Status: resp.StatusCode, Header: resp.Header, Body: data}, nil
 }
 
 // Sleep waits for d or until ctx is done.
