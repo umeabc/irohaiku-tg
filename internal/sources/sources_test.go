@@ -23,6 +23,31 @@ func TestParseDanbooruArgs(t *testing.T) {
 	}
 }
 
+func TestParseCosbooruArgs(t *testing.T) {
+	count, tags, err := ParseCosbooruArgs("3 cat_ears cosplay")
+	if err != nil || count != 3 || strings.Join(tags, ",") != "cat_ears,cosplay,rating:safe" {
+		t.Errorf("got count=%d tags=%v err=%v", count, tags, err)
+	}
+	count, tags, err = ParseCosbooruArgs("")
+	if err != nil || count != 1 || strings.Join(tags, ",") != "1girl,rating:safe" {
+		t.Errorf("default: got count=%d tags=%v err=%v", count, tags, err)
+	}
+	count, tags, err = ParseCosbooruArgs("r18 rating:explicit")
+	if err != nil || count != 1 || strings.Join(tags, ",") != "r18,rating:explicit" {
+		t.Errorf("rating: got count=%d tags=%v err=%v", count, tags, err)
+	}
+	if _, _, err := ParseCosbooruArgs("99"); err == nil {
+		t.Error("expected count error")
+	}
+}
+
+func TestCosbooruRandomURL(t *testing.T) {
+	u := cosbooruRandomURL([]string{"1girl", "rating:safe", "cat_ears"})
+	if u != "https://cos.lycore.co/posts/random.json?tags=1girl+rating%3Asafe+cat_ears" {
+		t.Errorf("unexpected random URL: %s", u)
+	}
+}
+
 func TestNormalizeSource(t *testing.T) {
 	cases := map[string]string{
 		"https://i.pximg.net/img-original/img/2025/11/09/21/46/18/137287454_p0.jpg": "https://www.pixiv.net/artworks/137287454",
@@ -86,6 +111,34 @@ func TestBuildSetuCaptionTruncates(t *testing.T) {
 	}
 	if !strings.Contains(cap, "PID: <a href=\"https://www.pixiv.net/artworks/1\">1</a>") {
 		t.Errorf("missing PID link: %q", cap[:80])
+	}
+}
+
+func TestBuildCosbooruCaption(t *testing.T) {
+	post := CosbooruPost{
+		ID:              31486,
+		TagStringArtist: "alice bob",
+		FileURL:         "https://cos.lycore.co/data/original/aa.jpg",
+		TagString:       "1girl alice",
+	}
+	caption := BuildCosbooruCaption(post)
+	for _, want := range []string{
+		"图片地址：https://cos.lycore.co/posts/31486",
+		"画师：alice, bob",
+		"原图直链：https://cos.lycore.co/data/original/aa.jpg",
+	} {
+		if !strings.Contains(caption, want) {
+			t.Errorf("caption missing %q: %q", want, caption)
+		}
+	}
+	for _, bad := range []string{"Source", "原图地址", "source"} {
+		if strings.Contains(caption, bad) {
+			t.Errorf("caption should not contain %q: %q", bad, caption)
+		}
+	}
+	empty := BuildCosbooruCaption(CosbooruPost{ID: 1})
+	if !strings.Contains(empty, "画师：未知") || strings.Contains(empty, "原图直链") {
+		t.Errorf("unexpected minimal caption: %q", empty)
 	}
 }
 

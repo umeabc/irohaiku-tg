@@ -22,6 +22,7 @@ import (
 const WELCOME = "本机器人不对外，使用中任何问题请找 @irohaumegiri\n" +
 	"可用命令：\n" +
 	"/danbooru - 随机发一张 Danbooru 图片\n" +
+	"/cosbooru - 随机发一张 Cosbooru 图片\n" +
 	"/setu - 随机发一张 Pixiv 图片\n" +
 	"/cos - 随机发一张 cosplay 图片（/cos <数量> 1~9）\n" +
 	"/jk - 随机发一张 JK 图片（/jk <数量> 1~9）\n" +

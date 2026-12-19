@@ -73,6 +73,7 @@ func (t *Bot) setMenu() {
 	cmds := []tele.Command{
 		{Text: "start", Description: "开始使用"},
 		{Text: "danbooru", Description: "随机获取一张 Danbooru 图片"},
+		{Text: "cosbooru", Description: "随机获取一张 Cosbooru 图片"},
 		{Text: "setu", Description: "随机获取一张 Pixiv 图片"},
 		{Text: "cos", Description: "随机获取一张 cosplay 图片"},
 		{Text: "jk", Description: "随机获取一张 JK 图片"},
@@ -92,6 +93,7 @@ func (t *Bot) register() {
 	t.API.Handle("/ping", t.makeCmd("ping"))
 	t.API.Handle("/echo", t.makeCmd("echo"))
 	t.API.Handle("/danbooru", t.makeCmd("danbooru"))
+	t.API.Handle("/cosbooru", t.makeCmd("cosbooru"))
 	t.API.Handle("/setu", t.makeCmd("setu"))
 	t.API.Handle("/cos", t.makeCmd("cos"))
 	t.API.Handle("/jk", t.makeCmd("jk"))

@@ -9,6 +9,7 @@ irohaiku_bot：Telegram 图片 / 查询机器人，使用 **Go + telebot v4** �
 | --- | --- |
 | `/start` | 使用说明 |
 | `/danbooru` | Danbooru 随机图 |
+| `/cosbooru` | Cosbooru（cos.lycore.co）随机图（无 Source） |
 | `/setu` | Pixiv（Lolicon）随机图 |
 | `/cos` | cosplay 随机图 |
 | `/jk` | JK 随机图 |

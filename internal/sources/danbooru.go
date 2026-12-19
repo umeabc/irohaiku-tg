@@ -149,6 +149,10 @@ var (
 )
 
 func danbooruCurlJSON(ctx context.Context, rawurl string) ([]byte, error) {
+	return booruCurlJSON(ctx, "Danbooru", rawurl)
+}
+
+func booruCurlJSON(ctx context.Context, siteName, rawurl string) ([]byte, error) {
 	args := []string{
 		"-sS", "-A", DanbooruUA, "--max-time", "30",
 		"-H", "Accept: application/json",
@@ -177,22 +181,26 @@ func danbooruCurlJSON(ctx context.Context, rawurl string) ([]byte, error) {
 	case code == 404:
 		return nil, errors.New("没有找到符合条件的图片（请检查标签是否有效）")
 	case code == 403:
-		return nil, errors.New("Danbooru 拒绝了请求（Cloudflare 403）")
+		return nil, fmt.Errorf("%s 拒绝了请求（Cloudflare 403）", siteName)
 	case code == 429:
 		return nil, errors.New("请求过于频繁，请稍后再试")
 	case code >= 500:
-		return nil, errors.New("Danbooru 服务器异常或查询超时，请稍后再试")
+		return nil, fmt.Errorf("%s 服务器异常或查询超时，请稍后再试", siteName)
 	case code != 200:
-		return nil, fmt.Errorf("Danbooru 返回 HTTP %d", code)
+		return nil, fmt.Errorf("%s 返回 HTTP %d", siteName, code)
 	}
 	return []byte(body), nil
 }
 
 func danbooruCurlDownload(ctx context.Context, rawurl string) ([]byte, error) {
+	return booruCurlDownload(ctx, rawurl, DanbooruBase+"/")
+}
+
+func booruCurlDownload(ctx context.Context, rawurl, referer string) ([]byte, error) {
 	args := []string{
 		"-sS", "-A", DanbooruUA, "-f", "--max-time", "90",
 		"--max-filesize", strconv.Itoa(DanbooruMaxImageBytes),
-		"-H", "Referer: https://danbooru.donmai.us/",
+		"-H", "Referer: " + referer,
 		rawurl,
 	}
 	out, errb, rc := curlExec(ctx, args, 90*time.Second)

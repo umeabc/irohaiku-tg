@@ -15,7 +15,7 @@
 ## 内置命令
 
 - `/start`：使用说明
-- `/danbooru`、`/setu`、`/cos`：见下文（Telegram 命令菜单展示 `/start`、`/danbooru`、`/setu`、`/cos`、`/jk`、`/ip`、`/imgsearch`）
+- `/danbooru`、`/cosbooru`、`/setu`、`/cos`：见下文（Telegram 命令菜单展示 `/start`、`/danbooru`、`/cosbooru`、`/setu`、`/cos`、`/jk`、`/ip`、`/imgsearch`）
 - 隐藏命令（不在命令菜单和帮助中展示，直接输入仍可用）：`/help`、`/ping`（查看服务器运行状态，IP 已脱敏）、`/echo <文本>`、`/saoji`
 - `/danbooru`：从 Danbooru 随机获取一张图片并发送
   - 默认标签：`1girl rating:safe`
@@ -28,6 +28,16 @@
   - 不留缓存：图片通过 curl 下载到内存后直接上传 Telegram 后丢弃，不写入磁盘
   - 视频/动图类帖子会自动跳过，重新抽取静态图片
   - 黑名单 tag：`yaoi`、`scat`、`guro`、`furry`；随机到带这些 tag 的帖子会跳过并重新抽取（`/posts/random.json` 不接受超过 2 个搜索 tag，因此为本地过滤）
+  - rating 为 Questionable（q）或 Explicit（e）的图片会自动加 Telegram spoiler 遮罩
+
+- `/cosbooru`：从 [Cosbooru](https://cos.lycore.co) 随机获取一张图片并发送（功能同 `/danbooru`，但说明中不含 Source）
+  - 默认标签：`1girl rating:safe`
+  - `/cosbooru <数量>`：一次发送多张（分开发，每张单独一条消息），如 `/cosbooru 3`；单次 1~10 张，张与张之间间隔 1 秒
+  - `/cosbooru <数量> <标签...>`、`/cosbooru <标签...>`：自定义标签（空格分隔，未写 `rating:` 时自动追加 `rating:safe`）
+  - 消息内容：图片地址（`https://cos.lycore.co/posts/<id>`）、画师标签、原图直链；**不显示 Source**
+  - 接口：Danbooru 兼容的 `/posts/random.json?tags=...`，无需登录；通过 curl 子进程访问
+  - 去重：已获取的帖子 ID 记录在 `data/cosbooru_seen.json`（最多保留最近 20000 条，与 `/danbooru` 的记录分开），抽到已记录的会自动重抽
+  - 黑名单 tag 同 `/danbooru`（`yaoi`、`scat`、`guro`、`furry`），本地跳过并重抽；只发静态图片，跳过视频/动图
   - rating 为 Questionable（q）或 Explicit（e）的图片会自动加 Telegram spoiler 遮罩
 
 ## danbooru 插件的实现说明
@@ -94,7 +104,7 @@ DANBOORU_API_KEY=你的APIKey
 
 ## AstrBot 桥接（nonebot_plugin_astrbot_bridge）
 
-让 AstrBot（QQ 官方机器人）把 `/danbooru`、`/ip`、`/jk`、`/cos` 转发到本 NoneBot 执行并把结果发回 QQ 会话。
+让 AstrBot（QQ 官方机器人）把 `/danbooru`、`/cosbooru`、`/ip`、`/jk`、`/cos` 转发到本 NoneBot 执行并把结果发回 QQ 会话。
 
 - 本机安装：`/opt/nonebot2/plugins/nonebot_plugin_astrbot_bridge/`（来自用户提供的 `nonebot_plugin_astrbot_bridge-v0.2.0.zip`）
 - 接口：`POST /astrbot_bridge/invoke`（Bearer Token 鉴权）、`GET /astrbot_bridge/health`
@@ -108,15 +118,15 @@ PORT=8080
 ASTRBOT_BRIDGE_TOKEN=<与 AstrBot 侧 config 的 token 一致>
 ASTRBOT_BRIDGE_USER_ID=<你的 Telegram 用户 ID>
 ASTRBOT_BRIDGE_CHAT_TYPE=private
-ASTRBOT_BRIDGE_ALLOWED_COMMANDS=["danbooru", "ip", "jk", "cos"]
+ASTRBOT_BRIDGE_ALLOWED_COMMANDS=["danbooru", "cosbooru", "ip", "jk", "cos"]
 ASTRBOT_BRIDGE_TIMEOUT_SECONDS=60
 ASTRBOT_BRIDGE_MAX_IMAGE_BYTES=10485760
 ASTRBOT_BRIDGE_MAX_IMAGES=10
 ```
 
-- 合成事件只用于 `/danbooru`、`/ip`、`/jk`、`/cos`，不会真的向 Telegram 发消息（发送 API 被拦截并回传）
+- 合成事件只用于 `/danbooru`、`/cosbooru`、`/ip`、`/jk`、`/cos`，不会真的向 Telegram 发消息（发送 API 被拦截并回传）
 - `/ip` 在桥接上下文（检测到 `astrbot_bridge.capture.current_capture` 活跃）时由 Pillow + NotoSansCJK 渲染成 PNG 图片回传；Telegram 直接发 `/ip` 仍为文本
-- `/danbooru` 回传图片 + 说明文字（AstrBot 默认分开发送；如需合并可配置 AstrBot 侧 `merge_image_commands`）
+- `/danbooru`、`/cosbooru` 回传图片 + 说明文字（AstrBot 默认分开发送；如需合并可配置 AstrBot 侧 `merge_image_commands`）
 - `/jk`、`/cos` 桥接调用时忽略数量参数，始终只回传一张图片（Telegram 侧才支持 `/cos <数量>`、`/jk <数量>`）
 - 需要 Pillow 与中文字体：`.venv` 内 `Pillow==13.0.0`，系统已装 `fonts-noto-cjk`
 - AstrBot 侧部署与配置见工作区 `astrbot-bridge/README.md`

@@ -13,6 +13,7 @@ func Register(d *core.Dispatcher, cfg *config.Config) {
 	d.Register("ping", basicPing)
 	d.Register("echo", basicEcho)
 	d.Register("danbooru", danbooruHandler(cfg))
+	d.Register("cosbooru", cosbooruHandler())
 	d.Register("setu", setuHandler(cfg))
 	d.Register("cos", cosHandler(cfg))
 	d.Register("jk", jkHandler(cfg))
